@@ -1,0 +1,24 @@
+project:
+  type: website
+  output-dir: ../report
+  render:
+    - index.qmd
+    - 01_mock_py.qmd
+    - 02_mock_r.qmd
+execute:
+  freeze: true
+website:
+  title: MaGIC test report
+  search: false
+  navbar:
+    left:
+      - href: index.qmd
+        text: Overview
+      - href: 01_mock_py.qmd
+        text: Python stage
+      - href: 02_mock_r.qmd
+        text: R stage
+format:
+  html:
+    embed-resources: true
+    code-fold: true

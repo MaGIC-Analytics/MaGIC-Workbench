@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+"""magic-render: re-render one stage notebook of a pipeline run inside its own tier image, and
+optionally rebuild the run's report.
+
+Usage:
+  magic-render [--assemble] [--site-env FILE] <path/to/stage.qmd>
+
+The notebook must sit in <run_dir>/secondary/notebooks/ and be listed under "notebooks" in
+<run_dir>/pipeline_info/magic_kernels.json, which names its tier. The tool runs
+  apptainer exec --cleanenv [--nv] <tier image> quarto render <stage>.qmd
+from the notebooks folder: a single-file render, which executes the notebook again and
+refreshes _freeze/<stage>/ (the report itself is rebuilt only by --assemble). The container
+gets the same environment and binds as a kernel of the tier, the run folder, and --nv under
+the same three conditions (the tier uses a GPU, CUDA_VISIBLE_DEVICES is not NoDevFiles,
+`nvidia-smi -L` succeeds). HOME, TMPDIR and the XDG folders point into a hidden session folder
+inside the notebooks folder, which Quarto's project walk skips and which is removed at the end.
+
+  --assemble        then rebuild the report: check that every stage's freeze matches its
+                    notebook (md5 of <stage>.qmd equals the freeze "hash"), render the whole
+                    project in the assembly image (no execution engine; frozen results only)
+                    and remove report/site_libs and report/search.json, which no page uses.
+                    A stage whose freeze does not match is named and nothing is rebuilt.
+  --site-env FILE   the site file (default: the file named by MAGIC_SITE_ENV)
+
+MAGIC_RENDER_DRY_RUN=1 prints each apptainer command (APPTAINERENV_ variables first, then one
+argument per line) instead of running it.
+
+Exit status: 0 done; 1 a render failed or a stage's freeze is stale; 2 usage error, invalid
+manifest or site file, unlisted notebook, or missing image.
+"""
+
+import argparse
+import json
+import os
+import secrets
+import shutil
+import subprocess
+import sys
+
+# The checkout may be shared and read-only: never write bytecode next to the sources.
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "kernels"))
+import magic_workbench as mw  # noqa: E402
+
+PROG = "magic-render"
+SESSION_PREFIX = ".magic-render-"
+
+
+def say(message=""):
+    print(message, flush=True)
+
+
+def warn(message):
+    print("%s: %s" % (PROG, message), file=sys.stderr, flush=True)
+
+
+def dry_run():
+    return os.environ.get("MAGIC_RENDER_DRY_RUN", "0") == "1"
+
+
+# --------------------------------------------------------------------------------------------
+# Locating the run
+# --------------------------------------------------------------------------------------------
+
+class Run:
+    def __init__(self, stage_path):
+        self.stage_path = os.path.abspath(stage_path)
+        self.notebooks = os.path.dirname(self.stage_path)
+        self.secondary = os.path.dirname(self.notebooks)
+        self.run_dir = os.path.dirname(self.secondary)
+        self.report = os.path.join(self.secondary, "report")
+        self.manifest = os.path.join(self.run_dir, "pipeline_info", "magic_kernels.json")
+        self.stage_file = os.path.basename(self.stage_path)
+        if not self.stage_file.endswith(".qmd") or not os.path.isfile(self.stage_path):
+            raise mw.WorkbenchError("not a .qmd file: %s" % stage_path, 2)
+        if (os.path.basename(self.notebooks) != "notebooks"
+                or os.path.basename(self.secondary) != "secondary"):
+            raise mw.WorkbenchError("a stage notebook lives in <run_dir>/secondary/notebooks/, not in %s"
+                                    % self.notebooks, 2)
+        if not os.path.isfile(self.manifest):
+            raise mw.WorkbenchError("no kernel manifest for this run: %s" % self.manifest, 2)
+
+
+def stage_name(qmd):
+    return qmd[:-len(".qmd")]
+
+
+def freeze_problem(notebooks, qmd):
+    """None when _freeze/<stage>/execute-results/html.json holds the md5 of <stage>.qmd."""
+    path = os.path.join(notebooks, "_freeze", stage_name(qmd), "execute-results", "html.json")
+    try:
+        with open(path) as handle:
+            frozen = json.load(handle).get("hash")
+    except (OSError, ValueError):
+        return "no freeze entry (%s)" % os.path.relpath(path, notebooks)
+    actual = mw.md5_file(os.path.join(notebooks, qmd))
+    if frozen != actual:
+        return "edited since its last render (md5 %s, freeze hash %s)" % (actual, frozen)
+    return None
+
+
+def stale_stages(run, document, skip=()):
+    stale = []
+    for qmd in sorted(document["notebooks"]):
+        if qmd in skip or not os.path.isfile(os.path.join(run.notebooks, qmd)):
+            continue
+        problem = freeze_problem(run.notebooks, qmd)
+        if problem:
+            stale.append((qmd, problem))
+    return stale
+
+
+def visible_entries(folder):
+    return {name for name in os.listdir(folder) if not name.startswith(".")}
+
+
+# --------------------------------------------------------------------------------------------
+# Container runs
+# --------------------------------------------------------------------------------------------
+
+def guardrail(session):
+    """HOME and the folders Quarto, Deno, Matplotlib and CuPy write to, all inside session."""
+    folders = {
+        "TMPDIR": os.path.join(session, ".tmp"),
+        "XDG_CACHE_HOME": os.path.join(session, ".cache"),
+        "XDG_DATA_HOME": os.path.join(session, ".local", "share"),
+        "XDG_CONFIG_HOME": os.path.join(session, ".config"),
+        "XDG_RUNTIME_DIR": os.path.join(session, ".run"),
+    }
+    return folders
+
+
+def run_container(image_file, session, run, environment, nv, command, label):
+    """Run one command in the image from the notebooks folder; return its exit status."""
+    env_vars = dict(environment)
+    for name, path in guardrail(session).items():
+        env_vars["APPTAINERENV_" + name] = path
+    binds = mw.bind_arguments([run.run_dir] + SITE.bind_root_list + [run.notebooks],
+                              read_only=[SITE.model_cache] if SITE.model_cache else [])
+    argv = (["apptainer", "exec", "--cleanenv"] + (["--nv"] if nv else [])
+            + ["--home", session] + binds + ["--pwd", run.notebooks, image_file] + command)
+    if dry_run():
+        say("# %s" % label)
+        for name in sorted(env_vars):
+            say("%s=%s" % (name, env_vars[name]))
+        for arg in argv:
+            say(arg)
+        return 0
+    say("%s: %s" % (label, " ".join(command)))
+    env = dict(os.environ)
+    env.update(env_vars)
+    return subprocess.run(argv, env=env, cwd=run.notebooks).returncode
+
+
+def make_session(run):
+    session = os.path.join(run.notebooks, SESSION_PREFIX + secrets.token_hex(4))
+    os.mkdir(session, 0o700)
+    for path in guardrail(session).values():
+        os.makedirs(path, mode=0o700, exist_ok=True)
+    return session
+
+
+# --------------------------------------------------------------------------------------------
+# Main
+# --------------------------------------------------------------------------------------------
+
+SITE = None
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(
+        prog=PROG, description="Re-render a stage notebook of a MaGIC pipeline run in its tier image.")
+    parser.add_argument("--assemble", action="store_true", help="then rebuild the report")
+    parser.add_argument("--site-env", metavar="FILE", help="site file (default: $%s)" % mw.SITE_ENV_VARIABLE)
+    parser.add_argument("stage", metavar="path/to/stage.qmd")
+    return parser.parse_args(argv)
+
+
+def render(args):
+    global SITE
+    run = Run(args.stage)
+    document = mw.load_manifest(run.manifest)
+    SITE = mw.load_site(args.site_env)
+    kernel_name = document["notebooks"].get(run.stage_file)
+    if kernel_name is None:
+        raise mw.WorkbenchError("%s is not a stage notebook of this run (%s lists: %s)"
+                                % (run.stage_file, run.manifest, ", ".join(sorted(document["notebooks"])) or "none"), 2)
+    tier = mw.tier_by_kernel_name(document, kernel_name)
+    image_file = SITE.image_path(tier["image"], tier["version"])
+    assembly = document["assembly"]
+    assembly_file = SITE.image_path(assembly["image"], assembly["version"])
+    hint = "magic-deploy-kernels --site-env %s %s" % (SITE.path, run.manifest)
+    for path in [image_file] + ([assembly_file] if args.assemble else []):
+        if not os.path.isfile(path):
+            raise mw.WorkbenchError("image file missing: %s. Deploy it with:\n  %s" % (path, hint), 2)
+    if shutil.which("apptainer") is None and not dry_run():
+        raise mw.WorkbenchError("apptainer is not on PATH", 2)
+
+    if args.assemble:
+        stale = stale_stages(run, document, skip={run.stage_file})
+        if stale:
+            raise mw.WorkbenchError(
+                "the report was not rebuilt; render these stages first:\n%s"
+                % "\n".join("  magic-render %s   # %s" % (os.path.join(run.notebooks, q), why) for q, why in stale))
+
+    environment = mw.container_environment(SITE)
+    nv = mw.gpu_visible(tier["gpu"])
+    before = visible_entries(run.notebooks)
+    session = make_session(run)
+    try:
+        status = run_container(
+            image_file, session, run, environment, nv,
+            ["quarto", "render", run.stage_file, "--output-dir", os.path.join(session, "html")],
+            "render %s in %s%s" % (run.stage_file, mw.image_reference(tier["image"], tier["version"]),
+                                   " with --nv" if nv else ""))
+        if status != 0:
+            raise mw.WorkbenchError("quarto render of %s failed (exit %d)" % (run.stage_file, status))
+        if not dry_run():
+            problem = freeze_problem(run.notebooks, run.stage_file)
+            if problem:
+                raise mw.WorkbenchError("after the render the freeze of %s is still stale: %s"
+                                        % (run.stage_file, problem))
+            say("freeze of %s updated" % stage_name(run.stage_file))
+        if args.assemble:
+            stale = [] if dry_run() else stale_stages(run, document)
+            if stale:
+                raise mw.WorkbenchError("the report was not rebuilt; stale: %s" % ", ".join(q for q, _ in stale))
+            status = run_container(
+                assembly_file, session, run, mw.container_environment(SITE), False, ["quarto", "render"],
+                "assemble the report in %s" % mw.image_reference(assembly["image"], assembly["version"]))
+            if status != 0:
+                raise mw.WorkbenchError("quarto render of the report failed (exit %d)" % status)
+            if not dry_run():
+                # Quarto writes these even with search off; no page refers to them.
+                shutil.rmtree(os.path.join(run.report, "site_libs"), ignore_errors=True)
+                search = os.path.join(run.report, "search.json")
+                if os.path.exists(search):
+                    os.unlink(search)
+                say("report rebuilt: %s" % run.report)
+    finally:
+        shutil.rmtree(session, ignore_errors=True)
+        stray = sorted(visible_entries(run.notebooks) - before - {"_freeze"})
+        if stray:
+            warn("the render left new entries in %s: %s" % (run.notebooks, ", ".join(stray)))
+    return 0
+
+
+def main(argv=None):
+    mw.check_python()
+    args = parse_args(argv)
+    try:
+        return render(args)
+    except mw.WorkbenchError as exc:
+        warn(str(exc))
+        return exc.exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

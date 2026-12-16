@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Stand-in for apptainer in the deployment tests: `apptainer build|pull [options] TARGET SOURCE`
+# writes a small text file to TARGET instead of an image, and records the call in
+# $MAGIC_STANDIN_LOG (when set). Any other use fails.
+set -euo pipefail
+if [ -n "${MAGIC_STANDIN_LOG:-}" ]; then
+    printf '%s\n' "$*" >> "$MAGIC_STANDIN_LOG"
+fi
+case "${1:-}" in
+    build|pull) ;;
+    *) echo "apptainer stand-in: unsupported: $*" >&2; exit 1 ;;
+esac
+shift
+args=()
+for arg in "$@"; do
+    case "$arg" in --*) ;; *) args+=("$arg") ;; esac
+done
+[ "${#args[@]}" -eq 2 ] || { echo "apptainer stand-in: expected TARGET SOURCE: $*" >&2; exit 1; }
+if [ "${MAGIC_STANDIN_FAIL:-0}" = 1 ]; then
+    echo "apptainer stand-in: failing as asked" >&2
+    exit 1
+fi
+printf 'stand-in image of %s\n' "${args[1]}" > "${args[0]}"

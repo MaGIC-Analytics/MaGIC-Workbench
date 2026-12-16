@@ -1,0 +1,6 @@
+"stage": "02_mock_r"
+"analysis_id": "PRJ042"
+"bundles":
+  "mock_r_anndata": "../PRJ042.mock_r_anndata"
+"primary": []
+"plot_title": "R tier"

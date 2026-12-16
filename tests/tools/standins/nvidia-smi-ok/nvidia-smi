@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Stand-in for nvidia-smi on a machine with one GPU: `nvidia-smi -L` succeeds.
+echo "GPU 0: Stand-in GPU (UUID: GPU-00000000-0000-0000-0000-000000000000)"

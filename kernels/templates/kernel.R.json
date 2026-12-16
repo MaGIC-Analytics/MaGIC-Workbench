@@ -1,0 +1,14 @@
+{
+  "argv": ["@LAUNCH_SH@", "{connection_file}"],
+  "display_name": "@DISPLAY_NAME@",
+  "language": "@LANGUAGE@",
+  "metadata": {
+    "image": "@IMAGE@",
+    "version": "@VERSION@",
+    "image_reference": "@IMAGE_REFERENCE@",
+    "image_file": "@IMAGE_FILE@",
+    "gpu": "@GPU@",
+    "pipeline": "@PIPELINE@",
+    "pipeline_version": "@PIPELINE_VERSION@"
+  }
+}

@@ -1,0 +1,172 @@
+# magic-workbench CI: the tools and schemas (standard library only), the host environment
+# installer, and the verification workflow with its tests.
+#
+# It needs:
+#   - ghcr.io/magic-analytics/magic-py-gpu-base, magic-r-sc-base and magic-quarto-assemble, at
+#     the versions of verification/assets/magic_kernels.json, published and public on GHCR
+#     (the verification job pulls them; magic-py-gpu-base is 11.2 GB unpacked);
+#   - MaGIC-Analytics/MaGIC-Modules: the verification workflow includes its quarto/stage and
+#     quarto/assemble modules from a checkout beside this repository, at the commit named by
+#     MAGIC_MODULES_SHA below;
+#   - MaGIC-Analytics/MaGIC-TestData readable by this workflow. If it is not public, define the
+#     repository secret MAGIC_CI_READ_TOKEN (a read-only token) and the checkout uses it instead
+#     of github.token.
+# The runners have no GPU: the verification workflow runs its Python GPU stage on the CPU, which
+# the stage records with the warning code gpu_not_visible.
+
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Commit of MaGIC-Modules the verification workflow is tested against. Update it together
+  # with the include paths of verification/main.nf whenever those modules change. The job
+  # refuses to run while this is not a full 40-character commit SHA.
+  MAGIC_MODULES_SHA: REPLACE_WITH_MAGIC_MODULES_COMMIT_SHA
+  MAGIC_TESTDATA_BASE: ${{ github.workspace }}/magic-testdata
+  NXF_ANSI_LOG: false
+
+jobs:
+  tools:
+    name: tools, schemas and host environment
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out MaGIC-Workbench
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Schema, validator and parity checker unit tests
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests/schemas -p 'test_*.py' -v
+
+      - name: Tool unit tests (no Apptainer, images or SLURM needed)
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests/tools -p 'test_*.py' -v
+
+      - name: Every shell script parses (bash -n)
+        run: |
+          status=0
+          while IFS= read -r -d '' f; do
+            case "$f" in
+              *.sh) ;;
+              *) head -n 1 "$f" | grep -Eq '^#!.*[/ ](ba)?sh$' || continue ;;
+            esac
+            if bash -n "$f"; then echo "ok $f"; else echo "FAILED $f"; status=1; fi
+          done < <(git ls-files -z)
+          exit "$status"
+
+      - name: Every Python file compiles
+        run: |
+          git ls-files -z | python3 -c '
+          import sys
+          status = 0
+          for path in sys.stdin.read().split("\0"):
+              if not path:
+                  continue
+              with open(path, "rb") as handle:
+                  data = handle.read()
+              if not (path.endswith(".py") or data.startswith(b"#!/usr/bin/env python")):
+                  continue
+              try:
+                  compile(data, path, "exec", dont_inherit=True)
+                  print("ok", path)
+              except SyntaxError as err:
+                  print("FAILED", path, err)
+                  status = 1
+          sys.exit(status)
+          '
+
+      - name: Host environment installer (builds the prefix in a throwaway container)
+        run: bash tests/host_env/test_install.sh
+
+  verification:
+    name: verification workflow
+    runs-on: ubuntu-latest
+    steps:
+      - name: MaGIC-Modules is pinned to a commit
+        run: |
+          if ! printf '%s' "$MAGIC_MODULES_SHA" | grep -Eqx '[0-9a-f]{40}'; then
+            echo "MAGIC_MODULES_SHA is '$MAGIC_MODULES_SHA': set it to the full commit SHA of MaGIC-Modules" \
+                 "that the include paths of verification/main.nf are tested against."
+            exit 1
+          fi
+
+      # The images do not fit the hosted runner's free disk space as it comes:
+      # magic-py-gpu-base alone is 11.2 GB unpacked (its largest layer 6.3 GB compressed, held
+      # during the pull), beside 2.2 GB for magic-r-sc-base.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force
+          df -h /
+
+      - name: Check out MaGIC-Workbench
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: magic-workbench
+          persist-credentials: false
+
+      - name: Check out MaGIC-Modules beside it
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: MaGIC-Analytics/MaGIC-Modules
+          ref: ${{ env.MAGIC_MODULES_SHA }}
+          path: magic-modules
+          persist-credentials: false
+
+      - name: Check out MaGIC-TestData beside it
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: MaGIC-Analytics/MaGIC-TestData
+          ref: main
+          path: magic-testdata
+          token: ${{ secrets.MAGIC_CI_READ_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Set up Java 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Nextflow 26.10.5
+        uses: nf-core/setup-nextflow@c66f1bfa2dc817ae23f4b34eaa26fa5f1453ca71 # v3
+        with:
+          version: "26.10.5"
+
+      - name: Set up nf-test 0.9.5
+        uses: nf-core/setup-nf-test@4069fbbaabe94c08faba4ad261bfa88225ba133f # v2
+        with:
+          version: "0.9.5"
+
+      - name: Lint the workflow (nextflow lint)
+        working-directory: magic-workbench
+        run: nextflow lint verification/
+
+      - name: Container parity (kernels file, directives, config, inspect; two mutations caught)
+        working-directory: magic-workbench
+        run: bash verification/tests/check_parity.sh --work "$RUNNER_TEMP/parity"
+
+      - name: Stub run under a time limit
+        working-directory: magic-workbench
+        run: bash verification/tests/check_stub_timeout.sh --work "$RUNNER_TEMP/stub" --seconds 1800
+
+      - name: nf-test with Docker
+        working-directory: magic-workbench/verification
+        run: nf-test test --profile +docker --ci --verbose
+
+      - name: -resume after a notebook edit
+        working-directory: magic-workbench
+        run: bash verification/tests/check_resume.sh --work "$RUNNER_TEMP/resume"

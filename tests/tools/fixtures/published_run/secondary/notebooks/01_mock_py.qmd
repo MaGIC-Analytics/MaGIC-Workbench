@@ -1,0 +1,49 @@
+---
+title: Python stage
+jupyter:
+  jupytext:
+    text_representation:
+      extension: .qmd
+      format_name: quarto
+  kernelspec:
+    display_name: MaGIC Python GPU (magic-py-gpu-base)
+    language: python
+    name: magic-py-gpu-base
+---
+
+This stage reads its parameters, finds its bundle and draws the embedding stored in the checkpoint.
+
+```{python}
+import json
+
+import anndata
+import matplotlib.pyplot as plt
+import yaml
+
+with open("01_mock_py.params.yml") as fh:
+    p = yaml.safe_load(fh)
+bundle = p["bundles"]["mock_py_gpu"]
+with open(bundle + "/manifest.json") as fh:
+    manifest = json.load(fh)
+checkpoint = [f["path"] for f in manifest["files"] if f["role"] == "checkpoint"][0]
+adata = anndata.read_h5ad(bundle + "/" + checkpoint)
+print(adata.shape)
+```
+
+```{python}
+#| label: fig-embedding-py
+#| fig-cap: Embedding of the checkpoint by cluster
+xy = adata.obsm["X_umap"]
+fig, ax = plt.subplots(figsize=(6, 4))
+ax.scatter(xy[:, 0], xy[:, 1], c=adata.obs["cluster"].cat.codes, s=12)
+ax.set_title(p["plot_title"])
+plt.show()
+```
+
+## Extend this analysis
+
+Edit the cell below or add cells after it; they run on the same kernel.
+
+```{python}
+print(adata.obs["cluster"].value_counts().sort_index())
+```

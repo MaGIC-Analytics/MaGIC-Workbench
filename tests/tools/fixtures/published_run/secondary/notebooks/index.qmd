@@ -1,0 +1,5 @@
+---
+title: MaGIC test report
+---
+
+Two stage notebooks of a toy run: one on the Python GPU tier, one on the R tier.

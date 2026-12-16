@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Stand-in for sbatch on a machine without SLURM. Records the call and runs the job script on
+# this machine in the background, in a session of its own.
+#
+# State folder: $MAGIC_STANDIN_SLURM (required). For job N it writes
+#   job-N.args   the arguments, one per line
+#   job-N.pid    the process id of the job (its process group id)
+# The job gets SLURM_JOB_ID, and SLURM_CPUS_PER_TASK from --cpus-per-task; its output goes to
+# the --output file. Only the long --name=value form of options is understood.
+set -euo pipefail
+state="${MAGIC_STANDIN_SLURM:?set MAGIC_STANDIN_SLURM to a state folder}"
+mkdir -p "$state"
+id=$(( $(cat "$state/last-id" 2>/dev/null || echo 1000) + 1 ))
+echo "$id" > "$state/last-id"
+printf '%s\n' "$@" > "$state/job-${id}.args"
+
+output="slurm-${id}.out"
+cpus=""
+script=""
+for arg in "$@"; do
+    case "$arg" in
+        --output=*) output="${arg#--output=}" ;;
+        --cpus-per-task=*) cpus="${arg#--cpus-per-task=}" ;;
+        --*) ;;
+        *) script="$arg"; break ;;
+    esac
+done
+[ -n "$script" ] || { echo "sbatch stand-in: no job script" >&2; exit 1; }
+
+export SLURM_JOB_ID="$id"
+if [ -n "$cpus" ]; then
+    export SLURM_CPUS_PER_TASK="$cpus"
+fi
+setsid bash "$script" < /dev/null > "$output" 2>&1 &
+echo "$!" > "$state/job-${id}.pid"
+echo "$id"

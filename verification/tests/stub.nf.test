@@ -1,0 +1,41 @@
+// Stub run of the whole workflow: every process runs its stub: block (in its container), and
+// the published layout and pipeline_info/ are complete. Both stage modules and the assembly
+// emit on the versions topic; nothing waits for that topic to close, so the run must end (CI
+// also runs it under a wall-clock timeout; see tests/check_stub_timeout.sh).
+nextflow_pipeline {
+
+    name "Verification workflow - stub run"
+    script "../main.nf"
+    tag "pipeline"
+    tag "stub"
+
+    test("stub run of the whole workflow") {
+
+        options "-stub"
+
+        when {
+            params {
+                outdir = "$outputDir"
+            }
+        }
+
+        then {
+            def out = new File(params.outdir)
+            def nb = new File(out, 'secondary/notebooks')
+            def ran = workflow.trace.succeeded().collect { t -> t.name.tokenize(' ')[0] }.sort()
+            assert workflow.success
+            assertAll(
+                { assert ran == ['MOCK_PY_GPU', 'MOCK_R_ANNDATA', 'QUARTO_ASSEMBLE', 'STAGE_PY', 'STAGE_R'] },
+                { assert out.list().sort() == ['pipeline_info', 'secondary'] },
+                { assert new File(out, 'secondary').list().sort() == ['PRJ042.mock_py_gpu', 'PRJ042.mock_r_anndata', 'notebooks', 'report'] },
+                { assert ['01_mock_py.qmd', '01_mock_py.params.yml', '02_mock_r.qmd', '02_mock_r.params.yml', '_quarto.yml', 'index.qmd', 'jupytext.toml']
+                             .every { f -> new File(nb, f).isFile() } },
+                { assert new File(nb, '_freeze').list().sort() == ['01_mock_py', '02_mock_r'] },
+                { assert new File(out, 'secondary/report/index.html').isFile() },
+                { assert new File(out, 'pipeline_info/magic_kernels.json').bytes == new File("${baseDir}/assets/magic_kernels.json").bytes },
+                { assert ['"MOCK_PY_GPU":', '"MOCK_R_ANNDATA":', '"QUARTO_ASSEMBLE":', '"STAGE_PY":', '"STAGE_R":']
+                             .every { p -> new File(out, 'pipeline_info/software_versions.yml').readLines().contains(p) } }
+            )
+        }
+    }
+}

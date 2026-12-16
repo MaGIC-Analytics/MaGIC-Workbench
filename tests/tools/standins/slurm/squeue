@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Stand-in for `squeue -h -j ID -o %T`: prints RUNNING while the job started by the sbatch
+# stand-in is alive, nothing afterwards. Records each call in $MAGIC_STANDIN_SLURM/squeue.calls.
+set -euo pipefail
+state="${MAGIC_STANDIN_SLURM:?set MAGIC_STANDIN_SLURM to a state folder}"
+printf '%s\n' "$*" >> "$state/squeue.calls"
+id=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -j) id="$2"; shift 2 ;;
+        --jobs=*) id="${1#--jobs=}"; shift ;;
+        *) shift ;;
+    esac
+done
+pid="$(cat "$state/job-${id}.pid" 2>/dev/null || true)"
+if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    echo RUNNING
+fi

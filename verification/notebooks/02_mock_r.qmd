@@ -1,0 +1,61 @@
+---
+title: R stage
+engine: knitr
+jupyter:
+  jupytext:
+    text_representation:
+      extension: .qmd
+      format_name: quarto
+  kernelspec:
+    display_name: MaGIC R single-cell (magic-r-sc-base)
+    language: R
+    name: magic-r-sc-base
+---
+
+This stage reads its parameters file, loads the AnnData checkpoint of the Python stage natively with anndataR (no Python is involved) and the per-cluster table of its own bundle, and draws every figure from the loaded data with ggplot2.
+
+```{r}
+#| label: load
+library(ggplot2)
+p <- yaml::read_yaml("02_mock_r.params.yml")
+artifact <- function(key, kind) {
+  manifest <- jsonlite::fromJSON(file.path(p$bundles[[key]], "manifest.json"), simplifyVector = FALSE)
+  file.path(p$bundles[[key]], Filter(function(a) a$kind == kind, manifest$artifacts)[[1]]$path)
+}
+adata <- anndataR::read_h5ad(artifact("mock_py_gpu", "checkpoint"), as = "InMemoryAnnData")
+clusters <- read.delim(artifact("mock_r_anndata", "cluster_summary"))
+min_cells <- p$min_cells
+cat(p$analysis_id, ":", adata$n_obs(), "cells x", adata$n_vars(), "genes\n")
+cat("Python initialised:", reticulate::py_available(initialize = FALSE), "\n")
+clusters
+```
+
+## Embedding and clusters
+
+```{r}
+#| label: fig-embedding
+#| fig-cap: Embedding of the cells coloured by cluster
+#| fig-height: 4
+#| fig-width: 5
+xy <- data.frame(adata$obsm[["X_umap"]], cluster = adata$obs$cluster)
+names(xy) <- c("x", "y", "cluster")
+ggplot(xy, aes(x, y, colour = cluster)) + geom_point(size = 1)
+```
+
+```{r}
+#| label: fig-clusters
+#| fig-cap: Cells per cluster, with the minimum of the parameters file as a dashed line
+#| fig-height: 3
+#| fig-width: 5
+clusters$below_minimum <- clusters$n_cells < min_cells
+ggplot(clusters, aes(cluster, n_cells, fill = below_minimum)) + geom_col() + geom_hline(yintercept = min_cells, linetype = "dashed")
+```
+
+## Extend this analysis
+
+Edit the cell below or add cells after it; they run on the same kernel.
+
+```{r}
+#| label: extend-example
+summary(adata$obs$n_counts)
+```

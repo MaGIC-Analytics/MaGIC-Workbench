@@ -1,0 +1,28 @@
+{
+    "processes": [
+        {
+            "name": "QC",
+            "container": "quay.io/biocontainers/fastqc:0.12.1--hdfd78af_0"
+        },
+        {
+            "name": "MOCK_R",
+            "container": "oras://ghcr.io/magic-analytics/magic-r-sc-base:1.0.0"
+        },
+        {
+            "name": "MOCK_PY",
+            "container": "ghcr.io/magic-analytics/magic-py-gpu-base:1.0.0"
+        },
+        {
+            "name": "STAGE",
+            "container": "ghcr.io/magic-analytics/magic-r-sc-base:1.0.0"
+        },
+        {
+            "name": "ASSEMBLE",
+            "container": "ghcr.io/magic-analytics/magic-quarto-assemble:1.0.0"
+        },
+        {
+            "name": "EXTRA_GPU",
+            "container": "ghcr.io/magic-analytics/magic-py-gpu-base:1.0.0"
+        }
+    ]
+}

@@ -1,0 +1,318 @@
+#!/usr/bin/env python3
+"""magic-deploy-kernels: deploy the container kernels of one pipeline release on shared storage.
+
+Usage:
+  magic-deploy-kernels [--site-env FILE] [--source registry|docker-daemon] [--dry-run]
+                       <magic_kernels.json>
+
+For every tier and the assembly image of the manifest, the image file
+  <shared_root>/images/ghcr.io-magic-analytics-<image>-<version>.img
+is created once (the same file serves Nextflow tasks through apptainer.libraryDir and the
+interactive kernels). Then the release tree
+  <shared_root>/releases/<pipeline>/<pipeline_version>/
+      magic_kernels.json
+      jupyter_data/kernels/<kernel_name>/kernel.json
+      jupyter_data/kernels/<kernel_name>/launch.sh
+is written and made read-only.
+
+  --site-env FILE   the site file (default: the file named by MAGIC_SITE_ENV)
+  --source          registry (default): docker://ghcr.io/magic-analytics/<image>:<version>;
+                    docker-daemon: the image of that name in the local Docker daemon
+  --dry-run         print every action and change nothing
+
+An existing image file is kept, never replaced or deleted. A missing one is built under a
+temporary name in the images folder and moved into place with a hard link that never
+overwrites (rename where the file system has no hard links), so two runs at the same time
+cannot leave a partial or mixed file: the first to finish wins, the other discards its copy.
+APPTAINER_TMPDIR, when unset, is a temporary folder in the images folder; without
+APPTAINER_CACHEDIR the conversion runs with --disable-cache.
+
+A rerun on a deployed release regenerates the kernelspecs and reports what changed.
+
+Exit status: 0 done; 1 an image could not be built or a file could not be written;
+2 usage error, invalid manifest or invalid site file.
+"""
+
+import argparse
+import errno
+import os
+import secrets
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+# The checkout may be shared and read-only: never write bytecode next to the sources.
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "kernels"))
+import magic_workbench as mw  # noqa: E402
+
+PROG = "magic-deploy-kernels"
+
+
+def say(message=""):
+    print(message, flush=True)
+
+
+def warn(message):
+    print("%s: %s" % (PROG, message), file=sys.stderr, flush=True)
+
+
+# --------------------------------------------------------------------------------------------
+# Images
+# --------------------------------------------------------------------------------------------
+
+def source_uri(reference, source):
+    return ("docker-daemon:" if source == "docker-daemon" else "docker://") + reference
+
+
+def build_command(source, uri, target):
+    verb = "build" if source == "docker-daemon" else "pull"
+    command = ["apptainer", verb]
+    if not os.environ.get("APPTAINER_CACHEDIR"):
+        command.append("--disable-cache")
+    return command + [target, uri]
+
+
+def place_atomically(temporary, target):
+    """Move temporary to target unless target exists; True when this call placed it."""
+    try:
+        os.link(temporary, target)
+    except FileExistsError:
+        os.unlink(temporary)
+        return False
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EXDEV, errno.EMLINK):
+            raise
+        os.rename(temporary, target)
+        return True
+    os.unlink(temporary)
+    return True
+
+
+def ensure_image(site, image, version, source, dry_run):
+    reference = mw.image_reference(image, version)
+    target = site.image_path(image, version)
+    uri = source_uri(reference, source)
+    if os.path.isfile(target):
+        say("  keep     %s (%s)" % (target, mw.human_size(os.path.getsize(target))))
+        return True
+    if dry_run:
+        say("  convert  %s -> %s" % (uri, target))
+        say("           %s" % " ".join(build_command(source, uri, os.path.join(site.images_dir, ".<temporary>"))))
+        return True
+    os.makedirs(site.images_dir, exist_ok=True)
+    temporary = os.path.join(site.images_dir, ".%s.%s.partial" % (os.path.basename(target), secrets.token_hex(4)))
+    env = dict(os.environ)
+    own_tmp = None
+    if not env.get("APPTAINER_TMPDIR"):
+        own_tmp = tempfile.mkdtemp(prefix=".apptainer-tmp.", dir=site.images_dir)
+        env["APPTAINER_TMPDIR"] = own_tmp
+    command = build_command(source, uri, temporary)
+    say("  convert  %s -> %s" % (uri, target))
+    say("           %s" % " ".join(command))
+    started = time.monotonic()
+    try:
+        result = subprocess.run(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                universal_newlines=True)
+        if result.returncode != 0 or not os.path.isfile(temporary):
+            warn("conversion of %s failed (exit %s):\n%s" % (uri, result.returncode, result.stdout[-4000:]))
+            return False
+        os.chmod(temporary, 0o444)
+        placed = place_atomically(temporary, target)
+    except OSError as exc:
+        warn("cannot place %s: %s" % (target, exc))
+        return False
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+        if own_tmp:
+            shutil.rmtree(own_tmp, ignore_errors=True)
+    elapsed = time.monotonic() - started
+    if placed:
+        say("           done in %.0f s, %s" % (elapsed, mw.human_size(os.path.getsize(target))))
+    else:
+        say("           another run placed %s first; kept that file" % target)
+    return True
+
+
+# --------------------------------------------------------------------------------------------
+# Release tree
+# --------------------------------------------------------------------------------------------
+
+def walk_tree(top):
+    """Every folder and file below top (top included), folders first."""
+    for root, dirs, files in os.walk(top):
+        yield root, True
+        for name in files:
+            yield os.path.join(root, name), False
+
+
+def set_writable(top, writable):
+    """Owner write on (True) or everyone's write off (False) for the tree below top."""
+    if not os.path.isdir(top):
+        return
+    entries = list(walk_tree(top))
+    if not writable:
+        entries.reverse()
+    for path, is_dir in entries:
+        mode = stat.S_IMODE(os.lstat(path).st_mode)
+        if writable:
+            os.chmod(path, mode | stat.S_IWUSR)
+        else:
+            os.chmod(path, (mode | stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH
+                            | (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH if is_dir or mode & stat.S_IXUSR else 0))
+                     & ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH))
+
+
+def is_read_only(top):
+    return all(not stat.S_IMODE(os.lstat(path).st_mode) & (stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH)
+               for path, _ in walk_tree(top))
+
+
+def write_atomically(path, content, executable):
+    directory = os.path.dirname(path)
+    handle, temporary = tempfile.mkstemp(prefix=".%s." % os.path.basename(path), dir=directory)
+    try:
+        with os.fdopen(handle, "w") as out:
+            out.write(content)
+        os.chmod(temporary, 0o755 if executable else 0o644)
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def planned_release_files(document, site, manifest_text):
+    """{relative path: (content, executable)} of the release tree."""
+    release = site.release_dir(document["pipeline"], document["pipeline_version"])
+    files = {"magic_kernels.json": (manifest_text, False)}
+    for tier in document["tiers"]:
+        relative_dir = os.path.join("jupyter_data", "kernels", tier["kernel_name"])
+        generated = mw.kernelspec_files(document, tier, site, os.path.join(release, relative_dir))
+        files[os.path.join(relative_dir, "kernel.json")] = (generated["kernel.json"], False)
+        files[os.path.join(relative_dir, "launch.sh")] = (generated["launch.sh"], True)
+    return release, files
+
+
+def existing_kernel_dirs(release):
+    kernels = os.path.join(release, "jupyter_data", "kernels")
+    if not os.path.isdir(kernels):
+        return []
+    return sorted(name for name in os.listdir(kernels) if os.path.isdir(os.path.join(kernels, name)))
+
+
+def deploy_release(document, site, manifest_text, dry_run):
+    release, files = planned_release_files(document, site, manifest_text)
+    existed = os.path.isdir(release)
+    say("release %s %s: %s%s" % (document["pipeline"], document["pipeline_version"], release,
+                                 " (deployed before)" if existed else " (new)"))
+    changes = []
+    for relative, (content, _) in sorted(files.items()):
+        path = os.path.join(release, relative)
+        if not os.path.exists(path):
+            changes.append(("new", relative))
+        else:
+            with open(path) as handle:
+                changes.append(("unchanged" if handle.read() == content else "changed", relative))
+    wanted = {tier["kernel_name"] for tier in document["tiers"]}
+    stale = [name for name in existing_kernel_dirs(release) if name not in wanted]
+    for name in stale:
+        changes.append(("removed", os.path.join("jupyter_data", "kernels", name)))
+    for state, relative in changes:
+        say("  %-9s %s" % (state, relative))
+    if any(state == "changed" and relative == "magic_kernels.json" for state, relative in changes):
+        warn("the manifest of this release differs from the one deployed before; a released "
+             "version should not change")
+    if dry_run:
+        say("  (dry run: nothing written; the release would end read-only)")
+        return
+    to_write = {relative for state, relative in changes if state in ("new", "changed")}
+    if not to_write and not stale and is_read_only(release):
+        say("  nothing to change: %s" % release)
+        return
+    try:
+        set_writable(release, True)
+        for relative, (content, executable) in sorted(files.items()):
+            if relative not in to_write:
+                continue
+            path = os.path.join(release, relative)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            write_atomically(path, content, executable)
+        for name in stale:
+            folder = os.path.join(release, "jupyter_data", "kernels", name)
+            leftovers = set(os.listdir(folder)) - {"kernel.json", "launch.sh"}
+            if leftovers:
+                warn("kept %s: it holds files this tool did not write (%s)" % (folder, ", ".join(sorted(leftovers))))
+                continue
+            shutil.rmtree(folder)
+    finally:
+        set_writable(release, False)
+    say("  read-only: %s" % release)
+
+
+# --------------------------------------------------------------------------------------------
+# Main
+# --------------------------------------------------------------------------------------------
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(
+        prog=PROG, description="Deploy the container kernels of one MaGIC pipeline release.")
+    parser.add_argument("--site-env", metavar="FILE", help="site file (default: $%s)" % mw.SITE_ENV_VARIABLE)
+    parser.add_argument("--source", choices=("registry", "docker-daemon"), default="registry",
+                        help="where images come from (default: %(default)s)")
+    parser.add_argument("--dry-run", action="store_true", help="print every action, change nothing")
+    parser.add_argument("manifest", metavar="magic_kernels.json")
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    mw.check_python()
+    args = parse_args(argv)
+    try:
+        document = mw.load_manifest(args.manifest)
+        with open(args.manifest) as handle:
+            manifest_text = handle.read()
+        site = mw.load_site(args.site_env)
+        if not os.path.isdir(site.shared_root):
+            raise mw.WorkbenchError("MAGIC_SHARED_ROOT is not a folder: %s" % site.shared_root, 2)
+        if not args.dry_run and shutil.which("apptainer") is None:
+            missing = [i for i in mw.manifest_images(document) if not os.path.isfile(site.image_path(*i))]
+            if missing:
+                raise mw.WorkbenchError("apptainer is not on PATH and %d image(s) must be built" % len(missing))
+    except mw.WorkbenchError as exc:
+        warn(str(exc))
+        return exc.exit_code
+
+    say("%s%s: %s %s from %s" % (PROG, " (dry run)" if args.dry_run else "", document["pipeline"],
+                                 document["pipeline_version"], args.manifest))
+    say("images (%s, source %s):" % (site.images_dir, args.source))
+    ok = True
+    for image, version in mw.manifest_images(document):
+        ok = ensure_image(site, image, version, args.source, args.dry_run) and ok
+    if not ok:
+        warn("not every image is in place; the release tree was not written")
+        return 1
+    try:
+        deploy_release(document, site, manifest_text, args.dry_run)
+    except OSError as exc:
+        warn("cannot write the release tree: %s" % exc)
+        return 1
+
+    say("")
+    say("Nextflow site configuration:")
+    say("  apptainer.libraryDir = '%s'" % site.images_dir)
+    problem = mw.host_prefix_problem(site.host_prefix())
+    if problem:
+        say("")
+        say("NOTE: %s; magic-lab needs it. Install it with:" % problem)
+        say("  %s" % mw.installer_command(site))
+    else:
+        say("host environment: %s" % site.host_prefix())
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

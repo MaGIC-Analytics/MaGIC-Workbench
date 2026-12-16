@@ -1,0 +1,4 @@
+params.run_extra = false
+process.'withName:.*:STAGE_PY'.container = 'ghcr.io/magic-analytics/magic-py-gpu-base:1.0.0'
+process.'withName:STAGE_R'.container = 'ghcr.io/magic-analytics/magic-r-sc-base:1.0.0'
+docker.enabled = true

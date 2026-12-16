@@ -1,0 +1,451 @@
+#!/usr/bin/env python3
+"""magic-lab: start one interactive JupyterLab session on a pipeline run, with exactly the
+container kernels of the run's release.
+
+Usage:
+  magic-lab <run_dir> [--gpu|--cpu] [--cpus N] [--mem SIZE] [--time HH:MM:SS] [--local]
+            [--site-env FILE]
+
+  <run_dir>         a run's output folder; <run_dir>/pipeline_info/magic_kernels.json names
+                    the release
+  --cpu / --gpu     session without (default) or with the site's GPU request
+  --cpus N          cores of the session job
+  --mem SIZE        memory of the session job, e.g. 16G
+  --time T          time limit of the session job, [D-]HH:MM:SS
+                    (each: the option, else MAGIC_LAB_CPUS, MAGIC_LAB_MEM, MAGIC_LAB_TIME of the
+                    site file, else 4, 16G, 08:00:00)
+  --local           start the server on this machine instead of in a SLURM job; the session
+                    lasts until this command is stopped (Ctrl-C)
+  --site-env FILE   the site file (default: the file named by MAGIC_SITE_ENV)
+
+On a cluster the tool submits one SLURM job (sbatch) that starts JupyterLab from the shared
+host environment, waits for the server, prints the ssh tunnel command, the URL with its
+token and the pinned images, and returns; the job runs until its time limit or `scancel`.
+
+Kernel isolation: JUPYTER_PATH is the release's jupyter_data folder; JUPYTER_DATA_DIR,
+JUPYTER_RUNTIME_DIR, JUPYTER_CONFIG_DIR and TMPDIR are folders of this session; the server
+offers only the manifest's kernel names (KernelSpecManager.allowed_kernelspecs) and never its
+own Python (KernelSpecManager.ensure_native_kernel=False). Kernels in the user's home or in
+the host environment never appear, and the user's own Jupyter configuration is not read.
+
+Session folders: <run_dir>/.magic-lab/<session>/ (hidden; private to the user), or under
+$SCRATCH/.magic-lab/ when the run folder is not writable. They hold the kernel connection
+files, the server's runtime files with its token, the job script and the server log.
+
+Exit status: 0 session started (with --local: ended normally); 1 the session failed;
+2 usage error, invalid manifest or site file, or the release is not deployed.
+"""
+
+import argparse
+import glob
+import json
+import os
+import re
+import secrets
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import urllib.request
+
+# The checkout may be shared and read-only: never write bytecode next to the sources.
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "kernels"))
+import magic_workbench as mw  # noqa: E402
+
+PROG = "magic-lab"
+SESSION_FOLDER = ".magic-lab"
+SERVER_WAIT_SECONDS = 300          # after the job has started, or in local mode
+POLL_SECONDS = 3
+
+JOB_TEMPLATE = """#!/usr/bin/env bash
+# MaGIC JupyterLab session, written by magic-lab. Starts one JupyterLab server from the
+# shared host environment, offering only the kernels of one pipeline release.
+set -euo pipefail
+
+SESSION={session}
+HOST_PREFIX={prefix}
+RELEASE_JUPYTER_DATA={release_data}
+RUN_DIR={run_dir}
+LISTEN_IP={ip}
+
+umask 077
+hostname > "$SESSION/node"
+
+# JupyterLab, Jupytext and Quarto of the host environment come first on PATH.
+export PATH="$HOST_PREFIX/bin:$PATH"
+
+# Kernels: the release's kernelspecs only. Data, runtime (connection files, server token) and
+# configuration folders belong to this session, so nothing from ~/.local/share/jupyter or
+# ~/.jupyter is read, and two sessions never share connection files.
+export JUPYTER_PATH="$RELEASE_JUPYTER_DATA"
+export JUPYTER_DATA_DIR="$SESSION/data"
+export JUPYTER_RUNTIME_DIR="$SESSION/runtime"
+export JUPYTER_CONFIG_DIR="$SESSION/config"
+unset JUPYTER_CONFIG_PATH JUPYTER_PREFER_ENV_PATH JUPYTER_PLATFORM_DIRS
+
+# The server's temporary files (Jupytext converts .qmd files through them).
+export TMPDIR="$SESSION/tmp"
+
+# The host environment's Python sees no user packages and no PYTHONPATH.
+unset PYTHONPATH PYTHONHOME PYTHONSTARTUP
+export PYTHONNOUSERSITE=1
+
+port="$("$HOST_PREFIX/bin/python3" -I -c 'import socket; s = socket.socket(); s.bind(("", 0)); print(s.getsockname()[1])')"
+
+cd "$RUN_DIR"
+exec jupyter lab --no-browser \\
+    --ip="$LISTEN_IP" --port="$port" --ServerApp.port_retries=50 \\
+    --ServerApp.root_dir="$RUN_DIR" \\
+    --KernelSpecManager.ensure_native_kernel=False \\
+    --MappingKernelManager.default_kernel_name={default_kernel} \\
+{allowed}
+"""
+
+
+def say(message=""):
+    print(message, flush=True)
+
+
+def warn(message):
+    print("%s: %s" % (PROG, message), file=sys.stderr, flush=True)
+
+
+# --------------------------------------------------------------------------------------------
+# Checks
+# --------------------------------------------------------------------------------------------
+
+def deploy_hint(manifest, site):
+    return "magic-deploy-kernels --site-env %s %s" % (shlex.quote(site.path), shlex.quote(manifest))
+
+
+def check_release(document, site, manifest):
+    """Raise WorkbenchError (exit 2) unless the release, its images and the host env are in place."""
+    release = site.release_dir(document["pipeline"], document["pipeline_version"])
+    hint = deploy_hint(manifest, site)
+    deployed_manifest = os.path.join(release, "magic_kernels.json")
+    if not os.path.isfile(deployed_manifest):
+        raise mw.WorkbenchError("release %s %s is not deployed (no %s). Deploy it with:\n  %s"
+                                % (document["pipeline"], document["pipeline_version"], release, hint), 2)
+    try:
+        deployed = mw.validate_kernels.load_kernels(deployed_manifest)
+    except mw.validate_kernels.KernelsJSONError as exc:
+        raise mw.WorkbenchError("cannot read %s: %s" % (deployed_manifest, exc), 2)
+    if deployed != document:
+        raise mw.WorkbenchError("the deployed release %s differs from this run's manifest %s. Deploy "
+                                "the run's manifest with:\n  %s" % (release, manifest, hint), 2)
+    for tier in document["tiers"]:
+        folder = os.path.join(release, "jupyter_data", "kernels", tier["kernel_name"])
+        for name in ("kernel.json", "launch.sh"):
+            if not os.path.isfile(os.path.join(folder, name)):
+                raise mw.WorkbenchError("kernel %s of the release is incomplete (no %s). Deploy it with:\n  %s"
+                                        % (tier["kernel_name"], name, hint), 2)
+        image_file = site.image_path(tier["image"], tier["version"])
+        if not os.path.isfile(image_file):
+            raise mw.WorkbenchError("image file missing: %s. Deploy it with:\n  %s" % (image_file, hint), 2)
+    prefix = site.host_prefix()
+    problem = mw.host_prefix_problem(prefix)
+    if problem:
+        raise mw.WorkbenchError("%s. Install it with:\n  %s\nthen check the release with:\n  %s"
+                                % (problem, mw.installer_command(site), hint), 2)
+    return release, prefix
+
+
+# --------------------------------------------------------------------------------------------
+# Session folder
+# --------------------------------------------------------------------------------------------
+
+def session_base(run_dir):
+    if os.access(run_dir, os.W_OK):
+        return os.path.join(run_dir, SESSION_FOLDER)
+    scratch = os.environ.get("SCRATCH", "")
+    if scratch and os.path.isdir(scratch) and os.access(scratch, os.W_OK):
+        return os.path.join(scratch, SESSION_FOLDER)
+    raise mw.WorkbenchError("the run folder %s is not writable and $SCRATCH is not set to a writable "
+                            "folder; one of them must hold the session folder" % run_dir, 2)
+
+
+def create_session(run_dir):
+    base = session_base(run_dir)
+    os.makedirs(base, mode=0o700, exist_ok=True)
+    name = "%s-%s" % (time.strftime("%Y%m%d-%H%M%S"), secrets.token_hex(3))
+    session = os.path.join(base, name)
+    os.mkdir(session, 0o700)
+    for sub in ("data", "runtime", "config", "tmp"):
+        os.mkdir(os.path.join(session, sub), 0o700)
+    return session
+
+
+def write_job_script(session, prefix, release, run_dir, kernel_names, local):
+    allowed = " \\\n".join("    --KernelSpecManager.allowed_kernelspecs=%s" % shlex.quote(name)
+                           for name in kernel_names)
+    script = JOB_TEMPLATE.format(
+        session=shlex.quote(session), prefix=shlex.quote(prefix),
+        release_data=shlex.quote(os.path.join(release, "jupyter_data")),
+        run_dir=shlex.quote(run_dir), ip="127.0.0.1" if local else "0.0.0.0",
+        default_kernel=shlex.quote(kernel_names[0]), allowed=allowed)
+    path = os.path.join(session, "job.sh")
+    with open(path, "w") as handle:
+        handle.write(script)
+    os.chmod(path, 0o700)
+    return path
+
+
+def server_info(session):
+    """The server's runtime file (jpserver-<pid>.json) once it is written, else None."""
+    for path in sorted(glob.glob(os.path.join(session, "runtime", "jpserver-*.json"))):
+        try:
+            with open(path) as handle:
+                info = json.load(handle)
+        except (OSError, ValueError):
+            continue
+        if info.get("port") and "token" in info:
+            return info
+    return None
+
+
+def server_answers(port, token):
+    request = urllib.request.Request("http://127.0.0.1:%d/api/status" % port,
+                                     headers={"Authorization": "token " + token})
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return response.status == 200
+    except OSError:
+        return False
+
+
+def read_text(path):
+    try:
+        with open(path) as handle:
+            return handle.read().strip()
+    except OSError:
+        return ""
+
+
+def log_tail(session, lines=20):
+    text = read_text(os.path.join(session, "job.log"))
+    return "\n".join(text.splitlines()[-lines:])
+
+
+# --------------------------------------------------------------------------------------------
+# Output
+# --------------------------------------------------------------------------------------------
+
+def print_session(document, site, session, node, info, job_id, local, local_pid=None):
+    port, token = info["port"], info["token"]
+    url = "http://127.0.0.1:%d/lab?token=%s" % (port, token)
+    say("")
+    say("MaGIC JupyterLab session: %s %s" % (document["pipeline"], document["pipeline_version"]))
+    say("  node:     %s" % node)
+    say("  port:     %d" % port)
+    say("  session:  %s" % session)
+    if job_id:
+        say("  job:      %s" % job_id)
+    say("Pinned images of this release:")
+    rows = [("kernel " + tier["kernel_name"], tier["image"], tier["version"]) for tier in document["tiers"]]
+    rows.append(("report assembly", document["assembly"]["image"], document["assembly"]["version"]))
+    width = max(len(row[0]) for row in rows)
+    image_width = max(len(row[1]) for row in rows)
+    for label, image, version in rows:
+        say("  %-*s  image %-*s  version %s  (%s)" % (width, label, image_width, image, version,
+                                                     mw.image_reference(image, version)))
+    if local:
+        say("Open:")
+        say("  %s" % url)
+        say("Stop: Ctrl-C here, or kill %d" % local_pid)
+    else:
+        login = site.lab_login_host or "<login host>"
+        say("Connect: on your own computer run")
+        say("  ssh -N -L %d:%s:%d %s" % (port, node, port, login))
+        say("then open")
+        say("  %s" % url)
+        say("Stop: scancel %s" % job_id)
+
+
+# --------------------------------------------------------------------------------------------
+# Cluster mode
+# --------------------------------------------------------------------------------------------
+
+def sbatch_command(args, site, session, job_script):
+    resources = job_resources(args, site)
+    command = ["sbatch", "--parsable", "--job-name=magic-lab",
+               "--output=%s" % os.path.join(session, "job.log"),
+               "--cpus-per-task=%s" % resources["cpus"], "--mem=%s" % resources["mem"],
+               "--time=%s" % resources["time"]]
+    partition = site.lab_partition_gpu if args.gpu else site.lab_partition_cpu
+    if partition:
+        command.append("--partition=%s" % partition)
+    if site.lab_account:
+        command.append("--account=%s" % site.lab_account)
+    if args.gpu:
+        command += site.gpu_request_list
+    return command + [job_script]
+
+
+def job_state(job_id):
+    try:
+        result = subprocess.run(["squeue", "-h", "-j", job_id, "-o", "%T"], stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, universal_newlines=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return "UNKNOWN"
+    state = result.stdout.strip().splitlines()
+    return state[0].strip() if state else ""
+
+
+def run_cluster(args, document, site, session, job_script):
+    if args.gpu and not site.gpu_request_list:
+        raise mw.WorkbenchError("--gpu: the site file sets no MAGIC_LAB_GPU_REQUEST", 2)
+    for tool in ("sbatch", "squeue", "scancel"):
+        if shutil.which(tool) is None:
+            raise mw.WorkbenchError("%s is not on PATH; on a machine without SLURM use --local" % tool, 2)
+    command = sbatch_command(args, site, session, job_script)
+    say("submitting: %s" % " ".join(shlex.quote(c) for c in command))
+    result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+    if result.returncode != 0:
+        raise mw.WorkbenchError("sbatch failed (exit %d): %s" % (result.returncode, result.stderr.strip()))
+    job_id = result.stdout.strip().split(";")[0]
+    if not re.match(r"[0-9]+(_[0-9]+)?\Z", job_id):
+        raise mw.WorkbenchError("unexpected sbatch output: %r" % result.stdout)
+    say("job %s submitted; waiting for JupyterLab (Ctrl-C cancels the job)" % job_id)
+    last_state, started_at = None, None
+    try:
+        while True:
+            info = server_info(session)
+            if info:
+                node = read_text(os.path.join(session, "node")) or "<node>"
+                print_session(document, site, session, node, info, job_id, local=False)
+                return 0
+            state = job_state(job_id)
+            if state != last_state and state:
+                say("  job %s: %s" % (job_id, state))
+                last_state = state
+            if state == "RUNNING" and started_at is None:
+                started_at = time.monotonic()
+            if state in ("", "COMPLETED", "FAILED", "CANCELLED", "TIMEOUT", "NODE_FAIL", "OUT_OF_MEMORY",
+                         "PREEMPTED", "BOOT_FAIL", "DEADLINE"):
+                raise mw.WorkbenchError("job %s ended before JupyterLab started%s\n%s"
+                                        % (job_id, " (%s)" % state if state else "", log_tail(session)))
+            if started_at is not None and time.monotonic() - started_at > SERVER_WAIT_SECONDS:
+                subprocess.run(["scancel", job_id])
+                raise mw.WorkbenchError("JupyterLab did not start within %d s; job %s cancelled\n%s"
+                                        % (SERVER_WAIT_SECONDS, job_id, log_tail(session)))
+            time.sleep(POLL_SECONDS)
+    except KeyboardInterrupt:
+        subprocess.run(["scancel", job_id])
+        warn("interrupted; job %s cancelled" % job_id)
+        return 130
+
+
+# --------------------------------------------------------------------------------------------
+# Local mode
+# --------------------------------------------------------------------------------------------
+
+def stop_process(process):
+    if process.poll() is not None:
+        return
+    process.send_signal(signal.SIGTERM)
+    try:
+        process.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+
+
+def run_local(args, document, site, session, job_script):
+    if args.gpu or args.cpus or args.mem or args.time:
+        say("note: --local ignores --gpu, --cpus, --mem and --time (no job is submitted)")
+    with open(os.path.join(session, "job.log"), "w") as log:
+        process = subprocess.Popen(["bash", job_script], stdin=subprocess.DEVNULL, stdout=log,
+                                   stderr=subprocess.STDOUT, start_new_session=True)
+
+    def terminate(signum, frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, terminate)
+    signal.signal(signal.SIGHUP, terminate)
+    try:
+        deadline = time.monotonic() + SERVER_WAIT_SECONDS
+        while True:
+            if process.poll() is not None:
+                raise mw.WorkbenchError("JupyterLab exited (status %s) before it was ready\n%s"
+                                        % (process.returncode, log_tail(session)))
+            info = server_info(session)
+            if info and server_answers(info["port"], info["token"]):
+                break
+            if time.monotonic() > deadline:
+                raise mw.WorkbenchError("JupyterLab did not start within %d s\n%s"
+                                        % (SERVER_WAIT_SECONDS, log_tail(session)))
+            time.sleep(1)
+        node = read_text(os.path.join(session, "node")) or "localhost"
+        print_session(document, site, session, node, info, None, local=True, local_pid=os.getpid())
+        process.wait()
+        say("JupyterLab stopped (status %s)" % process.returncode)
+        return 0 if process.returncode in (0, -signal.SIGTERM) else 1
+    except KeyboardInterrupt:
+        say("stopping JupyterLab")
+        stop_process(process)
+        return 0
+    finally:
+        stop_process(process)
+
+
+# --------------------------------------------------------------------------------------------
+# Main
+# --------------------------------------------------------------------------------------------
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(
+        prog=PROG, description="Start an interactive JupyterLab session on a MaGIC pipeline run.")
+    parser.add_argument("run_dir")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--gpu", action="store_true", help="request the site's GPU resources")
+    mode.add_argument("--cpu", action="store_true", help="no GPU (default)")
+    parser.add_argument("--cpus", help="cores (default: MAGIC_LAB_CPUS of the site file, else %s)"
+                        % mw.LAB_DEFAULTS["cpus"])
+    parser.add_argument("--mem", help="memory, e.g. 16G (default: MAGIC_LAB_MEM, else %s)" % mw.LAB_DEFAULTS["mem"])
+    parser.add_argument("--time", help="time limit [D-]HH:MM:SS (default: MAGIC_LAB_TIME, else %s)"
+                        % mw.LAB_DEFAULTS["time"])
+    parser.add_argument("--local", action="store_true", help="run on this machine, without SLURM")
+    parser.add_argument("--site-env", metavar="FILE", help="site file (default: $%s)" % mw.SITE_ENV_VARIABLE)
+    args = parser.parse_args(argv)
+    for name, (pattern, description) in mw.LAB_RULES.items():
+        value = getattr(args, name)
+        if value is not None and not pattern.match(value):
+            parser.error("--%s must be %s" % (name, description))
+    return args
+
+
+def job_resources(args, site):
+    """Cores, memory and time of the session job: the option, else the site file, else the default."""
+    site_values = {"cpus": site.lab_cpus, "mem": site.lab_mem, "time": site.lab_time}
+    return {name: getattr(args, name) or site_values[name] or mw.LAB_DEFAULTS[name] for name in mw.LAB_RULES}
+
+
+def main(argv=None):
+    mw.check_python()
+    args = parse_args(argv)
+    run_dir = os.path.abspath(args.run_dir)
+    manifest = os.path.join(run_dir, "pipeline_info", "magic_kernels.json")
+    try:
+        if not os.path.isdir(run_dir):
+            raise mw.WorkbenchError("not a folder: %s" % run_dir, 2)
+        if not os.path.isfile(manifest):
+            raise mw.WorkbenchError("no kernel manifest in this run: %s" % manifest, 2)
+        document = mw.load_manifest(manifest)
+        site = mw.load_site(args.site_env)
+        release, prefix = check_release(document, site, manifest)
+        session = create_session(run_dir)
+        kernel_names = [tier["kernel_name"] for tier in document["tiers"]]
+        job_script = write_job_script(session, prefix, release, run_dir, kernel_names, args.local)
+        if args.local:
+            return run_local(args, document, site, session, job_script)
+        return run_cluster(args, document, site, session, job_script)
+    except mw.WorkbenchError as exc:
+        warn(str(exc))
+        return exc.exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

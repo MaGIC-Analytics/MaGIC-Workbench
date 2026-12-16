@@ -1,0 +1,220 @@
+// One complete run on the CPU (profile test: 60 cells x 12 genes), then checks of everything
+// it published: the two bundles, the notebook project, the report, the task directories and
+// pipeline_info/magic_kernels.json. The manifest validator comes from the MaGIC-Modules
+// checkout beside this repository, the kernels validator from schemas/ of this repository.
+// Every assertion is on a specific path or value; no output tree is snapshotted.
+nextflow_pipeline {
+
+    name "Verification workflow - full run on the CPU"
+    script "../main.nf"
+    tag "pipeline"
+    tag "full_run"
+
+    def STAGES = ['01_mock_py', '02_mock_r']
+    def BUNDLES = ['PRJ042.mock_py_gpu', 'PRJ042.mock_r_anndata']
+    def FILTER = 'notebook_metadata_filter = "-all,kernelspec,jupytext.text_representation.extension,jupytext.text_representation.format_name"\n'
+
+    def json = { File f -> new groovy.json.JsonSlurper().parse(f, 'UTF-8') }
+    def md5 = { File f -> java.security.MessageDigest.getInstance('MD5').digest(f.bytes).encodeHex().toString() }
+    // A tab-separated table as a list of maps (header -> value)
+    def tsv = { File f ->
+        def lines = f.readLines()
+        def header = lines[0].split('\t', -1) as List
+        lines.drop(1).collect { line -> [header, line.split('\t', -1) as List].transpose().collectEntries { kv -> [kv[0], kv[1]] } }
+    }
+    // An item/value table as a map
+    def items = { File f -> tsv(f).collectEntries { row -> [row.item, row.value] } }
+    // Run a command; [exit status, output]
+    def run = { List cmd ->
+        def proc = new ProcessBuilder(cmd.collect { c -> c.toString() }).redirectErrorStream(true).start()
+        proc.outputStream.close()
+        def text = proc.inputStream.getText('UTF-8')
+        [proc.waitFor(), text]
+    }
+    // The display name in the front matter of a notebook
+    def frontMatterDisplayName = { File qmd ->
+        def m = (qmd.text =~ /(?s)^---\n.*?\n  kernelspec:\n    display_name: ([^\n]+)\n.*?\n---\n/)
+        m.find() ? m.group(1) : null
+    }
+
+    // Self-containment of one report page; returns the problems found. Navigation links
+    // between pages (<a href="./page.html">) are not resources and are not checked.
+    def stripData = { String h -> h.replaceAll(/data:[^"'\s)]*/, 'data:') }
+    def cssProblems = { String css, String where ->
+        def found = []
+        if (css =~ /@import/) found << "@import in ${where}".toString()
+        (css =~ /url\(\s*["']?([^"')\s]*)/).each { m -> if (!m[1].startsWith('data:')) found << "url(${m[1].take(40)}) in ${where}".toString() }
+        found
+    }
+    def selfContainedProblems = { String h ->
+        def found = []
+        (h =~ /<(?:script|link|img|iframe|source|embed|object)\b[^>]*?\s(?:src|href)\s*=\s*["']([^"']*)["']/).each { m ->
+            if (!(m[1].startsWith('data:') || m[1].startsWith('#'))) found << "external src/href ${m[1]}".toString()
+        }
+        (h =~ /data:text\/css(;base64)?,([^"'\s)]*)/).each { m ->
+            def css = m[1] ? new String(m[2].decodeBase64(), 'UTF-8') : java.net.URLDecoder.decode(m[2].replace('+', '%2B'), 'UTF-8')
+            found.addAll(cssProblems(css, 'a data: stylesheet'))
+        }
+        (stripData(h) =~ /(?s)<style[^>]*>(.*?)<\/style>/).each { m -> found.addAll(cssProblems(m[1], 'a <style> element')) }
+        def s = stripData(h)
+        ['site_libs', 'search.json', '_magic_theme', 'file:/', 'fonts.googleapis', 'fonts.gstatic', 'cdn.jsdelivr', 'unpkg.com'].each { p ->
+            if (s.contains(p)) found << "page contains ${p}".toString()
+        }
+        found
+    }
+    // Figures of the page body (frozen PNGs embedded as data URIs)
+    def figures = { String h -> (h =~ /<img[^>]*\ssrc="data:image\/png;base64,[^"]+"[^>]*class="[^"]*figure-img/).size() }
+    // Every path below a task directory whose last part is a visible "tmp" (links not followed)
+    def visibleTmp = { File dir ->
+        def found = []
+        java.nio.file.Files.walk(dir.toPath()).withCloseable { paths ->
+            paths.each { java.nio.file.Path p -> if (p.fileName.toString() == 'tmp') found << p.toString() }
+        }
+        found
+    }
+
+    test("full run on the CPU") {
+
+        when {
+            params {
+                outdir = "$outputDir"
+            }
+        }
+
+        then {
+            def out = new File(params.outdir)
+            def secondary = new File(out, 'secondary')
+            def nb = new File(secondary, 'notebooks')
+            def report = new File(secondary, 'report')
+            def pyBundle = new File(secondary, 'PRJ042.mock_py_gpu')
+            def rBundle = new File(secondary, 'PRJ042.mock_r_anndata')
+            def kernelsAsset = new File("${baseDir}/assets/magic_kernels.json")
+            def kernels = json(kernelsAsset)
+
+            assert workflow.success
+
+            // ---------------------------------------------------------------------------------
+            // The bundles
+            // ---------------------------------------------------------------------------------
+            def validator = new File("${baseDir}/../../magic-modules/tests/schemas/validate_manifest.py")
+            def (validStatus, validText) = run(['python3', validator, '--modules', 'mock_py_gpu,mock_r_anndata',
+                                                '--sections', 'single_cell', pyBundle, rBundle])
+            def pyManifest = json(new File(pyBundle, 'manifest.json'))
+            def rManifest = json(new File(rBundle, 'manifest.json'))
+            def h5ad = new File(pyBundle, 'data/PRJ042.h5ad')
+            def sizes = tsv(new File(pyBundle, 'tables/PRJ042.cluster_sizes.tsv'))
+            def diagnostics = items(new File(pyBundle, 'tables/PRJ042.gpu_diagnostics.tsv'))
+            def summary = tsv(new File(rBundle, 'tables/PRJ042.cluster_summary.tsv'))
+            def session = items(new File(rBundle, 'tables/PRJ042.r_session.tsv'))
+            def nCells = pyManifest.params.n_cells as int
+            assertAll(
+                { assert secondary.list().sort() == BUNDLES + ['notebooks', 'report'] },
+                { assert validStatus == 0 : validText },
+                // the module key of the directory name is the manifest's module
+                { assert [pyManifest.module, rManifest.module] == BUNDLES.collect { b -> b.tokenize('.').last() } },
+                { assert [pyManifest, rManifest].every { m -> m.analysis_id == 'PRJ042' && m.status == 'ok' && m.schema_version == '1.1' } },
+                // no GPU in this run: status ok, warning code gpu_not_visible
+                { assert pyManifest.warnings.collect { w -> w.tokenize(':')[0] } == ['gpu_not_visible'] },
+                { assert diagnostics.gpu_visible == 'false' && diagnostics.cupy_device_count == '0' && diagnostics.torch_device_count == '0' },
+                { assert ['omp_num_threads', 'openblas_num_threads', 'mkl_num_threads'].every { k -> diagnostics[k] == '1' } },
+                // the checkpoint: an HDF5 file
+                { assert h5ad.isFile() && java.util.Arrays.copyOf(h5ad.bytes, 8) == ([0x89, 0x48, 0x44, 0x46, 0x0D, 0x0A, 0x1A, 0x0A] as byte[]) },
+                // the test profile's size; cell i is in cluster c<1 + i mod 3>
+                { assert nCells == 60 && pyManifest.params.n_genes == 12 && pyManifest.params.seed == 42 && pyManifest.params.expect_gpu == false },
+                { assert sizes.collect { r -> [r.cluster, r.n_cells as int] } == (0..2).collect { k -> ["c${k + 1}".toString(), (nCells - k + 2).intdiv(3)] } },
+                // the R table, read from the .h5ad with anndataR, equals what the Python stage
+                // counted: cells and total counts per cluster, and their quotient
+                { assert summary.collect { r -> [r.cluster, r.n_cells, r.total_counts] } == sizes.collect { r -> [r.cluster, r.n_cells, r.total_counts] } },
+                { assert summary.every { r -> Math.abs((r.mean_counts as double) - (r.total_counts as double) / (r.n_cells as double)) < 1e-4 } },
+                { assert rManifest.metrics.n_cells == nCells && rManifest.metrics.n_genes == 12 },
+                // anndataR read the file with no Python: none initialised, none on PATH
+                { assert session.python_initialised == 'false' && session.python_on_path == 'false' },
+                { assert session.obs_n_counts_equal_row_sums == 'true' && session.n_obs == '60' && session.n_vars == '12' }
+            )
+
+            // ---------------------------------------------------------------------------------
+            // The notebook project in secondary/notebooks/
+            // ---------------------------------------------------------------------------------
+            def published = STAGES.collectEntries { s -> [s, [qmd: new File(nb, "${s}.qmd"), params: new File(nb, "${s}.params.yml"),
+                                                              freeze: new File(nb, "_freeze/${s}/execute-results/html.json")]] }
+            def paramPaths = { File f ->
+                (f.text =~ /(?m)^  "[a-z0-9_]+": "([^"]+)"$/).collect { m -> m[1] } + (f.text =~ /(?m)^  - "([^"]+)"$/).collect { m -> m[1] }
+            }
+            def tierOf = { String s -> kernels.tiers.find { t -> t.kernel_name == kernels.notebooks["${s}.qmd".toString()] } }
+            assertAll(
+                { assert nb.list().findAll { n -> !n.startsWith('.') }.sort() ==
+                         ['01_mock_py.params.yml', '01_mock_py.qmd', '02_mock_r.params.yml', '02_mock_r.qmd', '_freeze', '_magic_theme',
+                          '_quarto.yml', 'index.qmd', 'jupytext.toml'] },
+                { assert new File(nb, '_freeze').list().sort() == STAGES },
+                // the notebooks are published exactly as shipped
+                { assert STAGES.every { s -> published[s].qmd.text == new File("${baseDir}/notebooks/${s}.qmd").text } },
+                // every freeze entry belongs to exactly the published source
+                { assert STAGES.every { s -> json(published[s].freeze).hash == md5(published[s].qmd) } },
+                { assert STAGES.every { s -> new File(nb, "_freeze/${s}/figure-html").list().size() >= 1 } },
+                // every path of a published params file resolves from secondary/notebooks/
+                { assert paramPaths(published['01_mock_py'].params) == ['../PRJ042.mock_py_gpu'] },
+                { assert paramPaths(published['02_mock_r'].params) == ['../PRJ042.mock_py_gpu', '../PRJ042.mock_r_anndata'] },
+                { assert STAGES.every { s -> paramPaths(published[s].params).every { p -> new File(nb, "${p}/manifest.json").isFile() } } },
+                // the thresholds the notebooks read
+                { assert published['01_mock_py'].params.readLines().contains('"min_counts": 20') },
+                { assert published['02_mock_r'].params.readLines().contains('"min_cells": 10') },
+                // the display name in each notebook is its tier's display name in the run's kernels file
+                { assert STAGES.every { s -> tierOf(s) != null && frontMatterDisplayName(published[s].qmd) == tierOf(s).display_name } },
+                { assert new File(nb, 'jupytext.toml').text == FILTER },
+                { assert (new File(nb, '_quarto.yml').text =~ /_magic_theme\/([A-Za-z0-9_.\/-]+)/).collect { m -> m[1] }
+                             .every { f -> new File(nb, "_magic_theme/${f}").isFile() } }
+            )
+
+            // ---------------------------------------------------------------------------------
+            // The report in secondary/report/
+            // ---------------------------------------------------------------------------------
+            // (values computed first, so that a failure does not print whole pages)
+            def pages = (['index'] + STAGES).collectEntries { p -> [p, new File(report, "${p}.html").getText('UTF-8')] }
+            def problems = pages.collectEntries { p, h -> [p, selfContainedProblems(h)] }
+            def figureCounts = STAGES.collectEntries { s -> [s, figures(pages[s])] }
+            def folded = STAGES.collectEntries { s -> [s, pages[s].contains('<details class="code-fold">')] }
+            def pyText = stripData(pages['01_mock_py'])
+            def shown = [pyText.contains('gpu_not_visible'), pyText.contains('cupy_kernel'),
+                         stripData(pages['02_mock_r']).contains('Python initialised: FALSE'),
+                         pages['index'].contains('data-magic-analysis-id="PRJ042"')]
+            assertAll(
+                { assert report.list().sort() == ['01_mock_py.html', '02_mock_r.html', 'index.html'] },
+                { assert report.listFiles().every { f -> f.isFile() } },
+                { assert problems == ['index': [], '01_mock_py': [], '02_mock_r': []] },
+                // each stage page: its two figures, drawn from the data, and folded code
+                { assert figureCounts == ['01_mock_py': 2, '02_mock_r': 2] },
+                { assert folded == ['01_mock_py': true, '02_mock_r': true] },
+                // the Python page shows the GPU diagnostics, the R page that no Python was started,
+                // the index the analysis ID
+                { assert shown == [true, true, true, true] }
+            )
+
+            // ---------------------------------------------------------------------------------
+            // Task directories: scratch folders are hidden (Quarto walks every visible folder)
+            // ---------------------------------------------------------------------------------
+            // (nf-test writes the run's trace to its own folder, with the fields of nextflow.config)
+            def trace = tsv(new File("${metaDir}/trace.csv"))
+            def taskDirs = trace.collect { r -> new File(r.workdir) }
+            assertAll(
+                { assert trace.collect { r -> r.name.tokenize(' ')[0] }.sort() == ['MOCK_PY_GPU', 'MOCK_R_ANNDATA', 'QUARTO_ASSEMBLE', 'STAGE_PY', 'STAGE_R'] },
+                { assert taskDirs.every { d -> d.isDirectory() } },
+                { assert taskDirs.collectMany { d -> visibleTmp(d) } == [] }
+            )
+
+            // ---------------------------------------------------------------------------------
+            // pipeline_info/
+            // ---------------------------------------------------------------------------------
+            def kernelsOut = new File(out, 'pipeline_info/magic_kernels.json')
+            def (kernelsStatus, kernelsText) = run(['python3', "${baseDir}/../schemas/validate_kernels.py", kernelsOut])
+            def versions = new File(out, 'pipeline_info/software_versions.yml').readLines()
+            assertAll(
+                { assert kernelsOut.bytes == kernelsAsset.bytes },
+                { assert kernelsStatus == 0 : kernelsText },
+                { assert ['"MOCK_PY_GPU":', '"MOCK_R_ANNDATA":', '"QUARTO_ASSEMBLE":', '"STAGE_PY":', '"STAGE_R":'].every { p -> versions.contains(p) } },
+                { assert ['execution_report.html', 'execution_timeline.html'].every { f -> new File(out, "pipeline_info/${f}").isFile() } },
+                // versions.yml is not published per task
+                { assert !new File(secondary, 'PRJ042.mock_py_gpu/versions.yml').exists() && !new File(nb, 'versions.yml').exists() }
+            )
+        }
+    }
+}

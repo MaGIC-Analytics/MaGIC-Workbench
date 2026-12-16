@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Stand-in for nvidia-smi on a machine where the driver is not usable: always fails.
+echo "NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver." >&2
+exit 9

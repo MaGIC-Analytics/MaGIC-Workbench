@@ -1,0 +1,11 @@
+# Host environment for JupyterLab: direct dependencies, each pinned, conda-forge only.
+# install.sh installs from environment.lock.txt (the solved, explicit package list), never from
+# this file. It holds no analytical package: notebooks run in container kernels, never here.
+# Quarto is not a conda package here: install.sh adds the standalone Quarto release.
+name: magic-host-jupyterlab
+channels:
+  - conda-forge
+dependencies:
+  - conda-forge::python=3.13.18
+  - conda-forge::jupyterlab=4.7.0
+  - conda-forge::jupytext=1.19.8

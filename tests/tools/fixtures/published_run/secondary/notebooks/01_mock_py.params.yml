@@ -1,0 +1,6 @@
+"stage": "01_mock_py"
+"analysis_id": "PRJ042"
+"bundles":
+  "mock_py_gpu": "../PRJ042.mock_py_gpu"
+"primary": []
+"plot_title": "Python tier"

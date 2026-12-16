@@ -1,0 +1,43 @@
+---
+title: R stage
+engine: knitr
+jupyter:
+  jupytext:
+    text_representation:
+      extension: .qmd
+      format_name: quarto
+  kernelspec:
+    display_name: MaGIC R single-cell (magic-r-sc-base)
+    language: R
+    name: magic-r-sc-base
+---
+
+This stage reads its parameters, finds its bundle and draws the embedding stored in the checkpoint.
+
+```{r}
+p <- yaml::read_yaml("02_mock_r.params.yml")
+bundle <- p$bundles$mock_r_anndata
+manifest <- jsonlite::fromJSON(file.path(bundle, "manifest.json"))
+checkpoint <- manifest$files$path[manifest$files$role == "checkpoint"]
+adata <- anndataR::read_h5ad(file.path(bundle, checkpoint))
+dim(adata$X)
+```
+
+```{r}
+#| label: fig-embedding-r
+#| fig-cap: Embedding of the checkpoint by cluster
+#| fig-height: 4
+#| fig-width: 6
+library(ggplot2)
+xy <- data.frame(adata$obsm[["X_umap"]], cluster = adata$obs$cluster)
+names(xy) <- c("x", "y", "cluster")
+ggplot(xy, aes(x, y, colour = cluster)) + geom_point(size = 1.5) + ggtitle(p$plot_title)
+```
+
+## Extend this analysis
+
+Edit the cell below or add cells after it; they run on the same kernel.
+
+```{r}
+table(adata$obs$cluster)
+```

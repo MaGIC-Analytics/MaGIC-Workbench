@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+
+# Nextflow and nf-test
+work/
+.nextflow/
+.nextflow.log*
+.nf-test/
+.nf-test.log
+results*/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Local notes (never committed)
+CLAUDE.md

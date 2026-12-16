@@ -1,0 +1,8 @@
+{
+  "module": "mock_py_gpu",
+  "analysis_id": "PRJ042",
+  "files": [
+    {"path": "data/PRJ042.h5ad", "format": "h5ad", "role": "checkpoint"},
+    {"path": "tables/clusters.tsv", "format": "tsv", "role": "table"}
+  ]
+}

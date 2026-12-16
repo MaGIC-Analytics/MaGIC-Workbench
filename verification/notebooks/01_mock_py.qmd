@@ -1,0 +1,80 @@
+---
+title: Python GPU stage
+jupyter:
+  jupytext:
+    text_representation:
+      extension: .qmd
+      format_name: quarto
+  kernelspec:
+    display_name: MaGIC Python GPU (magic-py-gpu-base)
+    language: python
+    name: magic-py-gpu-base
+---
+
+This stage reads its parameters file, finds the AnnData checkpoint of its bundle through the bundle manifest, loads it into memory and draws every figure from the loaded data. The GPU diagnostics are what the analysis task saw when it wrote the checkpoint.
+
+```{python}
+#| label: load
+import json
+from pathlib import Path
+
+import anndata as ad
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import yaml
+
+with open("01_mock_py.params.yml") as fh:
+    p = yaml.safe_load(fh)
+bundle = Path(p["bundles"]["mock_py_gpu"])
+manifest = json.loads((bundle / "manifest.json").read_text())
+artifacts = {a["kind"]: bundle / a["path"] for a in manifest["artifacts"]}
+adata = ad.read_h5ad(artifacts["checkpoint"])
+min_counts = p["min_counts"]
+print(f"{p['analysis_id']}: {adata.n_obs} cells x {adata.n_vars} genes")
+```
+
+## GPU diagnostics
+
+```{python}
+#| label: gpu-diagnostics
+codes = [w.split(":")[0] for w in manifest["warnings"]]
+print("Warnings of the analysis task:", ", ".join(codes) or "none")
+diagnostics = pd.read_csv(artifacts["gpu_diagnostics"], sep="\t", dtype=str, keep_default_na=False)
+print(diagnostics.to_string(index=False))
+```
+
+## Embedding and counts
+
+```{python}
+#| label: fig-embedding
+#| fig-cap: Embedding of the cells coloured by cluster
+fig, ax = plt.subplots(figsize=(5, 4))
+for name, idx in adata.obs.groupby("cluster", observed=True).indices.items():
+    xy = adata.obsm["X_umap"][idx]
+    ax.scatter(xy[:, 0], xy[:, 1], s=8, label=name)
+ax.legend(title="cluster")
+plt.show()
+```
+
+```{python}
+#| label: fig-counts
+#| fig-cap: Total counts per cell, with the minimum count of the parameters file as a dashed line
+totals = np.asarray(adata.X.sum(axis=1)).ravel()
+fig, ax = plt.subplots(figsize=(5, 3))
+ax.hist(totals, bins=30)
+ax.axvline(min_counts, linestyle="--", color="black")
+ax.set_xlabel("total counts per cell")
+ax.set_ylabel("cells")
+plt.show()
+print(f"{int((totals < min_counts).sum())} of {adata.n_obs} cells have fewer than {min_counts} counts")
+```
+
+## Extend this analysis
+
+Edit the cell below or add cells after it; they run on the same kernel.
+
+```{python}
+#| label: extend-example
+print(adata.obs.groupby("cluster", observed=True)["n_counts"].describe())
+```

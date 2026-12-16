@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Stand-in for apptainer that records every call and lets Nextflow tasks run without a
+# container runtime (for checking which image file Nextflow chooses, not for running images).
+#
+# Each call appends one line to $MAGIC_STANDIN_LOG: the arguments separated by tabs. Nextflow
+# runs the container command under `env -`, so a caller sets the variable in a wrapper script.
+#   apptainer --version     prints a version
+#   apptainer pull ... --name FILE SOURCE   creates FILE (empty), so a run that pulls still
+#                           finishes and the record shows the pull
+#   apptainer exec [options] IMAGE CMD...   runs CMD on the host, skipping the options and
+#                           the image (the first argument after the options)
+set -euo pipefail
+: "${MAGIC_STANDIN_LOG:?set MAGIC_STANDIN_LOG to the record file}"
+(IFS=$'\t'; printf '%s\n' "$*") >> "$MAGIC_STANDIN_LOG"
+case "${1:-}" in
+    --version|version)
+        echo "apptainer version 1.6.0"
+        ;;
+    pull)
+        shift
+        name=""
+        while [ "$#" -gt 0 ]; do
+            case "$1" in
+                --name) name="$2"; shift 2 ;;
+                *) shift ;;
+            esac
+        done
+        [ -n "$name" ] && : > "$name"
+        ;;
+    exec)
+        shift
+        # Options with a value, as Nextflow writes them.
+        while [ "$#" -gt 0 ]; do
+            case "$1" in
+                -B|--bind|--pwd|--env|--home|-W|--workdir|--env-file|--security|--network|--network-args|--overlay|--fusemount|-o)
+                    shift 2 ;;
+                -*) shift ;;
+                *) break ;;
+            esac
+        done
+        [ "$#" -ge 1 ] || { echo "apptainer stand-in: exec without an image" >&2; exit 1; }
+        shift
+        exec "$@"
+        ;;
+    *)
+        echo "apptainer stand-in: unsupported: $*" >&2
+        exit 1
+        ;;
+esac

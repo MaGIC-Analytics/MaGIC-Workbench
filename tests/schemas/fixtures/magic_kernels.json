@@ -1,0 +1,14 @@
+{
+  "schema_version": "1.0",
+  "pipeline": "mock-pipeline",
+  "pipeline_version": "1.0.0",
+  "model_cache_version": null,
+  "tiers": [
+    { "image": "magic-py-gpu-base", "version": "1.0.0", "language": "python", "gpu": true,
+      "kernel_name": "magic-py-gpu-base", "display_name": "MaGIC Python GPU (magic-py-gpu-base)" },
+    { "image": "magic-r-sc-base", "version": "1.0.0", "language": "R", "gpu": false,
+      "kernel_name": "magic-r-sc-base", "display_name": "MaGIC R single-cell (magic-r-sc-base)" }
+  ],
+  "assembly": { "image": "magic-quarto-assemble", "version": "1.0.0" },
+  "notebooks": { "01_mock_py.qmd": "magic-py-gpu-base", "02_mock_r.qmd": "magic-r-sc-base" }
+}

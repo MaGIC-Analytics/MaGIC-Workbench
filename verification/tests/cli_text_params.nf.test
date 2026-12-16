@@ -1,0 +1,104 @@
+// Parameter values given as command-line text. A value on the command line reaches the
+// workflow as text unless the params block of main.nf declares its type: the text 'false'
+// would then be true. The params block of an nf-test passes typed values and would never show
+// that, so these tests pass the values with `options`, on the nextflow command line, as a user
+// does. They run the workflow on the CPU (no GPU profile).
+nextflow_pipeline {
+
+    name "Verification workflow - parameters given as command-line text"
+    script "../main.nf"
+    tag "pipeline"
+    tag "cli_text_params"
+
+    def json = { File f -> new groovy.json.JsonSlurper().parse(f, 'UTF-8') }
+    def console = { wf -> (wf.stdout + wf.stderr).join('\n') }
+
+    test("--expect_gpu false is false and --n_cells 80 is the integer 80") {
+
+        options "--expect_gpu false --n_cells 80"
+
+        when {
+            params {
+                outdir = "$outputDir"
+            }
+        }
+
+        then {
+            def bundle = new File(params.outdir, 'secondary/PRJ042.mock_py_gpu')
+            def manifest = json(new File(bundle, 'manifest.json'))
+            def sizes = new File(bundle, 'tables/PRJ042.cluster_sizes.tsv').readLines().drop(1).collect { l -> l.split('\t') as List }
+            def log = new File("${metaDir}/nextflow.log").text
+            assert workflow.success
+            assertAll(
+                // 'false' read as text would be true: the stage would have stopped without a GPU
+                { assert manifest.params.expect_gpu == false },
+                { assert manifest.warnings.collect { w -> w.tokenize(':')[0] } == ['gpu_not_visible'] },
+                { assert log.contains('the Python GPU stage runs on the CPU when it sees no CUDA device') },
+                // 80 cells, as an integer: the start-up range check compared it with numbers, and
+                // cell i is in cluster c<1 + i mod 3>
+                { assert manifest.params.n_cells == 80 && manifest.metrics.n_cells == 80 },
+                { assert sizes.collect { r -> [r[0], r[1]] } == [['c1', '27'], ['c2', '27'], ['c3', '26']] },
+                { assert log.contains('Analysis PRJ042: 80 cells x 12 genes, seed 42') }
+            )
+        }
+    }
+
+    test("--expect_gpu true without a GPU stops the Python stage with a clear message") {
+
+        options "--expect_gpu true"
+
+        when {
+            params {
+                outdir = "$outputDir"
+            }
+        }
+
+        then {
+            def text = console(workflow)
+            assert workflow.failed
+            assertAll(
+                { assert text.contains('MOCK_PY_GPU error: --expect_gpu true, but no CUDA device is visible to this task') },
+                { assert workflow.trace.failed().collect { t -> t.name.tokenize(' ')[0] } == ['MOCK_PY_GPU'] },
+                { assert !new File(params.outdir, 'secondary/PRJ042.mock_py_gpu').exists() }
+            )
+        }
+    }
+
+    test("a Boolean that is neither true nor false stops the run at start-up") {
+
+        options "--expect_gpu maybe"
+
+        when {
+            params {
+                outdir = "$outputDir"
+            }
+        }
+
+        then {
+            assert workflow.failed
+            assertAll(
+                { assert workflow.trace.tasks().size() == 0 },
+                { assert console(workflow).contains('Parameter `expect_gpu` with type Boolean cannot be assigned to maybe [String]') }
+            )
+        }
+    }
+
+    test("an integer that is not a number stops the run at start-up") {
+
+        options "--n_cells abc"
+
+        when {
+            params {
+                outdir = "$outputDir"
+            }
+        }
+
+        then {
+            assert workflow.failed
+            assertAll(
+                { assert workflow.trace.tasks().size() == 0 },
+                { assert console(workflow).contains('Parameter `n_cells` with type Integer cannot be assigned to abc [String]') }
+            )
+        }
+    }
+}
