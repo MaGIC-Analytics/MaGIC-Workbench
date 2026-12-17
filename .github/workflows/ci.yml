@@ -32,7 +32,7 @@ env:
   # Commit of MaGIC-Modules the verification workflow is tested against. Update it together
   # with the include paths of verification/main.nf whenever those modules change. The job
   # refuses to run while this is not a full 40-character commit SHA.
-  MAGIC_MODULES_SHA: REPLACE_WITH_MAGIC_MODULES_COMMIT_SHA
+  MAGIC_MODULES_SHA: 7bd34ddc28ef788ec1ee879b0c595be2fec6d56d
   NXF_ANSI_LOG: false
 
 jobs:
