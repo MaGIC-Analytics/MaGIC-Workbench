@@ -26,7 +26,7 @@ Python.
 | `kernels/` | the templates of the generated `kernel.json` and `launch.sh`, the code shared by the tools, `site.env.example` |
 | `tests/` | unit tests for `schemas/`, the installer test for `host_env/`, the tests of the tools ([README](tests/tools/README.md)), the end-to-end check `end_to_end/run_local.sh` (below) |
 | `verification/` | a small Nextflow workflow that exercises the tiers, the stage renders and the report on synthetic data ([README](verification/README.md)) |
-| `docs/` | operator and author documentation: the [cluster runbook](docs/cluster_runbook.md), what a [site configuration](docs/site_configuration.md) provides, and how a pipeline [adopts the notebook foundation](docs/pipeline_adoption.md) |
+| `docs/` | operator and author documentation: the [cluster runbook](docs/cluster_runbook.md), what a [site configuration](docs/site_configuration.md) provides, how a pipeline [adopts the notebook foundation](docs/pipeline_adoption.md), and how to [try a package that is not in a tier image](docs/trying_new_packages.md) |
 | `.github/workflows/` | continuous integration (below) |
 
 ## Site file
