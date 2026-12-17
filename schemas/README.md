@@ -12,7 +12,8 @@ notebook. The kernel tools of this repository read it to deploy and offer exactl
 | `validate_kernels.py` | validator: the schema plus the cross-field rules |
 | `check_parity.py` | checks that a pipeline's `container` settings agree with its manifest |
 
-Both scripts are standard-library Python 3 (3.10 or later) and need nothing installed.
+Both scripts are standard-library Python 3 (3.8 or later syntax; tested on 3.9 and 3.12) and need
+nothing installed.
 
 ## The document
 

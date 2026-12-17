@@ -308,6 +308,8 @@ Converts the three images of the verification release into the image library
 `apptainer.libraryDir`) and writes the release's two wrapper kernels. Pulling and converting is
 heavy (about 7.4 GB written, 15 GB of temporary space, a few minutes of several cores): run it in
 a job when block 5 showed that compute nodes reach the registry, otherwise on the login node.
+For orientation: on the first cluster deployment, converting the Python GPU image took about
+11 minutes and each of the other two under 3 minutes.
 
 First, on the login node (**read-only**):
 
@@ -475,7 +477,9 @@ fi
 
 **Expect:** `Analysis PRJ042: 500 cells x 50 genes, seed 42; the Python GPU stage fails without a
 CUDA device`, then five processes, each `1 of 1 ✔`: `MOCK_PY_GPU`, `STAGE_PY`, `MOCK_R_ANNDATA`,
-`STAGE_R`, `QUARTO_ASSEMBLE`. The tasks themselves take about a minute; queue waits come on top.
+`STAGE_R`, `QUARTO_ASSEMBLE`. The tasks themselves take about a minute; queue waits come on top
+(on the first cluster deployment the five tasks took about two and a half minutes in all,
+queue time included, on an idle partition).
 
 **If not:** `MOCK_PY_GPU` fails with `--expect_gpu true, but no CUDA device is visible`: the GPU
 step did not get a GPU (check the `process_gpu` lines above). Other failures: keep
@@ -539,7 +543,8 @@ echo "cache folder: ${cache:-(none)}; files newer than the run's start ($(cat st
 grep -ho 'apptainer exec [^"]*\.img' "$WORK_DIR"/*/*/.command.run | grep -o '[^ ]*\.img$' | sort | uniq -c
 ```
 
-**Expect:** `no pull line`; the three library files (`<shared root>/images/...img`) that Nextflow
+**Expect:** `no pull line` as the first line of the output (easy to miss when copying it); the
+three library files (`<shared root>/images/...img`) that Nextflow
 logged as found; no file listed under the cache folder line; three image files under `<shared root>/images/`, used by 5 tasks in all (2, 2 and 1).
 
 **If not:** a `Pulling Apptainer image` line names the image that was not found in the library;
@@ -701,7 +706,10 @@ srun --jobid="$LAB_JOB" --overlap bash -c 'echo "CUDA_VISIBLE_DEVICES=${CUDA_VIS
 
 **Expect:** the console prints `0` (CuPy finds no device; it may print a `CUDARuntimeError`
 instead, which is the same result) and the dry run prints `no --nv`. The notebook's cells still
-run (on the CPU).
+run (on the CPU). On a cluster that does not confine GPUs, a CPU session that lands on a GPU
+node has `CUDA_VISIBLE_DEVICES` unset: the dry run then shows `--nv` and the console prints the
+node's number of GPUs. This is a known property of such a site, not a failure of this block; see
+[GPU confinement](site_configuration.md#3-gpu-confinement) in the site configuration.
 
 ---
 
