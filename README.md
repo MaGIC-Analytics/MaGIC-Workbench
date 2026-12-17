@@ -26,7 +26,7 @@ Python.
 | `kernels/` | the templates of the generated `kernel.json` and `launch.sh`, the code shared by the tools, `site.env.example` |
 | `tests/` | unit tests for `schemas/`, the installer test for `host_env/`, the tests of the tools ([README](tests/tools/README.md)), the end-to-end check `end_to_end/run_local.sh` (below) |
 | `verification/` | a small Nextflow workflow that exercises the tiers, the stage renders and the report on synthetic data ([README](verification/README.md)) |
-| `docs/` | operator and user documentation (not yet present) |
+| `docs/` | operator documentation: the [cluster runbook](docs/cluster_runbook.md) |
 | `.github/workflows/` | continuous integration (below) |
 
 ## Site file
@@ -237,6 +237,16 @@ line, runs `magic-render --assemble`, and checks that the report page shows the 
 HTML tables with require.js and jQuery embedded, that no page refers to the CDN, and that every
 freeze hash matches. `--nfx` runs Nextflow through the `nfx` wrapper of MaGIC-Containers
 (`containers/magic-devtools/nfx`) instead of `nextflow` from `PATH`. It is not run in CI.
+
+## On a cluster
+
+[`docs/cluster_runbook.md`](docs/cluster_runbook.md) brings the workbench up on a SLURM cluster
+and proves it there, one block of commands at a time: preflight, host environment, images and
+kernels, a kernel check in GPU and CPU jobs, the verification workflow with Apptainer, its
+verdict by `tests/end_to_end/check_run.py <run folder> [--expect-gpu]` (standard-library Python,
+read-only on the run; its unit tests: `python3 -m unittest discover -s tests/end_to_end -p
+'test_*.py'`, which need the MaGIC-Modules checkout beside this repository), and an interactive
+session checked by hand.
 
 ## Continuous integration
 
