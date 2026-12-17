@@ -31,7 +31,9 @@
 #   4. notebooks  notebook_session.py: magic-lab --local on the run, both notebooks opened
 #                 through the contents API, run on the release kernels, saved unchanged
 #                 (byte-identical), one plot line edited and saved, magic-render --assemble;
-#                 the report page changed and every freeze hash matches
+#                 the report page shows the edit and its HTML tables, require.js and jQuery
+#                 are embedded, no page names the CDN, the Python freeze entry names the
+#                 vendored scripts and every freeze hash matches
 # Layout of DIR:
 #   site/site.env                 the site file
 #   site/shared/                  MAGIC_SHARED_ROOT: images/, releases/, host/

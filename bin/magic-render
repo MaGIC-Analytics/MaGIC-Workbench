@@ -15,18 +15,28 @@ the same three conditions (the tier uses a GPU, CUDA_VISIBLE_DEVICES is not NoDe
 `nvidia-smi -L` succeeds). HOME, TMPDIR and the XDG folders point into a hidden session folder
 inside the notebooks folder, which Quarto's project walk skips and which is removed at the end.
 
-  --assemble        then rebuild the report: check that every stage's freeze matches its
-                    notebook (md5 of <stage>.qmd equals the freeze "hash"), render the whole
-                    project in the assembly image (no execution engine; frozen results only)
-                    and remove report/site_libs and report/search.json, which no page uses.
-                    A stage whose freeze does not match is named and nothing is rebuilt.
+  --assemble        then rebuild the report with the run's own rebuild script,
+                    secondary/notebooks/_magic_theme/rebuild_report.sh (published with the
+                    report theme): every stage's freeze must match its notebook (md5 of
+                    <stage>.qmd equals the freeze "hash", checked before anything runs and
+                    again after the render), then the script runs from the notebooks folder
+                    in the assembly image (no execution engine; frozen results only). It
+                    renders the whole project into secondary/report/ and checks that every
+                    page is self-contained; its messages are passed through, and its failure
+                    is this tool's failure. A stage whose freeze does not match is named and
+                    nothing is rebuilt.
+  --network MODE    network of the assembly container: none (Apptainer's --net --network none,
+                    loopback only), host (the machine's network), or auto (default): none when
+                    Apptainer allows it for this user, else host. The rebuild fetches nothing
+                    either way; its self-containment check does not depend on the network.
   --site-env FILE   the site file (default: the file named by MAGIC_SITE_ENV)
 
 MAGIC_RENDER_DRY_RUN=1 prints each apptainer command (APPTAINERENV_ variables first, then one
 argument per line) instead of running it.
 
-Exit status: 0 done; 1 a render failed or a stage's freeze is stale; 2 usage error, invalid
-manifest or site file, unlisted notebook, or missing image.
+Exit status: 0 done; 1 a render or the rebuild failed, or a stage's freeze is stale;
+2 usage error, invalid manifest or site file, unlisted notebook, missing image, or a run
+without the rebuild script.
 """
 
 import argparse
@@ -44,6 +54,7 @@ import magic_workbench as mw  # noqa: E402
 
 PROG = "magic-render"
 SESSION_PREFIX = ".magic-render-"
+REBUILD_SCRIPT = os.path.join("_magic_theme", "rebuild_report.sh")
 
 
 def say(message=""):
@@ -130,14 +141,36 @@ def guardrail(session):
     return folders
 
 
-def run_container(image_file, session, run, environment, nv, command, label):
+def network_arguments(mode, image_file):
+    """--net --network none when asked for, or (auto) when Apptainer allows it for this user."""
+    if mode == "host":
+        return []
+    if mode == "none" or dry_run():
+        return ["--net", "--network", "none"]
+    probe = subprocess.run(["apptainer", "exec", "--cleanenv", "--net", "--network", "none", image_file, "true"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if probe.returncode == 0:
+        return ["--net", "--network", "none"]
+    say("note: Apptainer does not allow --net --network none here; the assembly runs on the host network")
+    return []
+
+
+def report_state(report):
+    """{page: (size, mtime)} of the report folder, to tell whether a failed rebuild touched it."""
+    if not os.path.isdir(report):
+        return {}
+    return {name: (os.stat(os.path.join(report, name)).st_size, os.stat(os.path.join(report, name)).st_mtime_ns)
+            for name in os.listdir(report)}
+
+
+def run_container(image_file, session, run, environment, nv, command, label, extra=()):
     """Run one command in the image from the notebooks folder; return its exit status."""
     env_vars = dict(environment)
     for name, path in guardrail(session).items():
         env_vars["APPTAINERENV_" + name] = path
     binds = mw.bind_arguments([run.run_dir] + SITE.bind_root_list + [run.notebooks],
                               read_only=[SITE.model_cache] if SITE.model_cache else [])
-    argv = (["apptainer", "exec", "--cleanenv"] + (["--nv"] if nv else [])
+    argv = (["apptainer", "exec", "--cleanenv"] + (["--nv"] if nv else []) + list(extra)
             + ["--home", session] + binds + ["--pwd", run.notebooks, image_file] + command)
     if dry_run():
         say("# %s" % label)
@@ -171,6 +204,8 @@ def parse_args(argv):
     parser = argparse.ArgumentParser(
         prog=PROG, description="Re-render a stage notebook of a MaGIC pipeline run in its tier image.")
     parser.add_argument("--assemble", action="store_true", help="then rebuild the report")
+    parser.add_argument("--network", choices=("auto", "none", "host"), default="auto",
+                        help="network of the assembly container (default: %(default)s)")
     parser.add_argument("--site-env", metavar="FILE", help="site file (default: $%s)" % mw.SITE_ENV_VARIABLE)
     parser.add_argument("stage", metavar="path/to/stage.qmd")
     return parser.parse_args(argv)
@@ -197,6 +232,11 @@ def render(args):
         raise mw.WorkbenchError("apptainer is not on PATH", 2)
 
     if args.assemble:
+        if not os.path.isfile(os.path.join(run.notebooks, REBUILD_SCRIPT)):
+            raise mw.WorkbenchError(
+                "this run has no report rebuild script: %s is missing. It is published with the "
+                "report theme by the pipeline's report step; a run made before the report theme "
+                "carried it cannot be rebuilt with this tool" % os.path.join(run.notebooks, REBUILD_SCRIPT), 2)
         stale = stale_stages(run, document, skip={run.stage_file})
         if stale:
             raise mw.WorkbenchError(
@@ -225,17 +265,27 @@ def render(args):
             stale = [] if dry_run() else stale_stages(run, document)
             if stale:
                 raise mw.WorkbenchError("the report was not rebuilt; stale: %s" % ", ".join(q for q, _ in stale))
+            # The run's own rebuild script renders the project, cleans the report folder and
+            # checks every page for self-containment; it relies on the freeze check above.
+            before_report = report_state(run.report)
+            network = network_arguments(args.network, assembly_file)
             status = run_container(
-                assembly_file, session, run, mw.container_environment(SITE), False, ["quarto", "render"],
-                "assemble the report in %s" % mw.image_reference(assembly["image"], assembly["version"]))
+                assembly_file, session, run, mw.container_environment(SITE), False, ["bash", REBUILD_SCRIPT],
+                "rebuild the report in %s%s" % (mw.image_reference(assembly["image"], assembly["version"]),
+                                                 " without network" if network else ""),
+                extra=network)
             if status != 0:
-                raise mw.WorkbenchError("quarto render of the report failed (exit %d)" % status)
+                if report_state(run.report) != before_report:
+                    state = ("%s now holds pages of this failed rebuild, which are not self-contained or "
+                             "incomplete: do not share it until magic-render --assemble succeeds" % run.report)
+                else:
+                    state = "%s was not changed" % run.report
+                raise mw.WorkbenchError("the report rebuild failed (exit %d); %s" % (status, state))
             if not dry_run():
-                # Quarto writes these even with search off; no page refers to them.
-                shutil.rmtree(os.path.join(run.report, "site_libs"), ignore_errors=True)
-                search = os.path.join(run.report, "search.json")
-                if os.path.exists(search):
-                    os.unlink(search)
+                stale = stale_stages(run, document)
+                if stale:
+                    raise mw.WorkbenchError("after the rebuild the freeze of %s does not match its notebook"
+                                            % ", ".join(q for q, _ in stale))
                 say("report rebuilt: %s" % run.report)
     finally:
         shutil.rmtree(session, ignore_errors=True)

@@ -177,6 +177,18 @@ nextflow_pipeline {
             def shown = [pyText.contains('gpu_not_visible'), pyText.contains('cupy_kernel'),
                          stripData(pages['02_mock_r']).contains('Python initialised: FALSE'),
                          pages['index'].contains('data-magic-analysis-id="PRJ042"')]
+            // The Python page returns pandas tables as cell values (HTML). Quarto records
+            // require.js and jQuery from a CDN for them; the assembly embeds the copies shipped
+            // with the theme instead, so both libraries are in the page and the CDN in none.
+            def pyTables = (pages['01_mock_py'] =~ /<table[^>]*class="dataframe/).size()
+            def libraries = ['RequireJS 2.3.6', 'jQuery v3.5.1'].collect { b -> pages['01_mock_py'].contains(b) }
+            def cdnPages = pages.findAll { p, h -> h.contains('cdn.jsdelivr.net') }.keySet() as List
+            def vendor = new File(nb, '_magic_theme/vendor')
+            def theme = [new File(nb, '_magic_theme/rebuild_report.sh').isFile()] +
+                        ['require.min.js', 'jquery.min.js', 'LICENSE-requirejs.txt', 'LICENSE-jquery.txt'].collect { f -> new File(vendor, f).isFile() }
+            // The published freeze entry is the stage task's output as rendered: the assembly
+            // rewrites the CDN tags in its own copy of the entry, never in a stage's output.
+            def pyFreeze = new File(nb, '_freeze/01_mock_py/execute-results/html.json').text
             assertAll(
                 { assert report.list().sort() == ['01_mock_py.html', '02_mock_r.html', 'index.html'] },
                 { assert report.listFiles().every { f -> f.isFile() } },
@@ -186,7 +198,12 @@ nextflow_pipeline {
                 { assert folded == ['01_mock_py': true, '02_mock_r': true] },
                 // the Python page shows the GPU diagnostics, the R page that no Python was started,
                 // the index the analysis ID
-                { assert shown == [true, true, true, true] }
+                { assert shown == [true, true, true, true] },
+                { assert pyTables >= 2 },
+                { assert libraries == [true, true] },
+                { assert cdnPages == [] },
+                { assert theme == [true, true, true, true, true] },
+                { assert pyFreeze.contains('https://cdn.jsdelivr.net/npm/requirejs@2.3.6/require.min.js') && !pyFreeze.contains('_magic_theme/vendor') }
             )
 
             // ---------------------------------------------------------------------------------

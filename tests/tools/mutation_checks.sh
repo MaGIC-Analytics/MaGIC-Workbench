@@ -7,7 +7,8 @@
 #
 # WORK receives one copy of the repository per mutation (emptied first). Without --site-env
 # only the mutations covered by the unit tests run (image file name, the three --nv conditions
-# of launch.sh and of magic-render, TMPDIR passed and bound by launch.sh). With --site-env and
+# of launch.sh and of magic-render, TMPDIR passed and bound by launch.sh, magic-render --assemble
+# running the run's rebuild script and honouring its exit status). With --site-env and
 # --manifest (a deployed release and the host environment, as check_session.py needs) the
 # session isolation mutations of magic-lab run too, against check_session.py --only
 # isolation; WORK must then lie below a bind root.
@@ -69,8 +70,9 @@ expect_failure() {
 
 # Unit tests read the test module from the copy's tests/tools folder.
 unit_tests() {
-    local copy="$1" tests="$2"
-    (cd "$copy/tests/tools" && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest "$tests")
+    local copy="$1"
+    shift
+    (cd "$copy/tests/tools" && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest "$@")
 }
 
 # ---- image file name rule -----------------------------------------------------------------------
@@ -121,6 +123,17 @@ expect_failure render_nv_ignores_nodevfiles "magic-render ignores NoDevFiles" un
 c="$(mutate render_nv_ignores_nvidia_smi kernels/magic_workbench.py \
     'return result.returncode == 0' 'return True')"
 expect_failure render_nv_ignores_nvidia_smi "magic-render ignores a failing nvidia-smi" unit_tests "$c" test_tools.RenderTest
+
+# ---- magic-render --assemble runs the run's rebuild script and honours its exit status -------
+c="$(mutate render_skips_rebuild_script bin/magic-render \
+    '["bash", REBUILD_SCRIPT]' '["true"]')"
+expect_failure render_skips_rebuild_script "magic-render does not run the rebuild script" unit_tests "$c" test_tools.RenderTest test_tools.RenderRunTest
+
+c="$(mutate render_ignores_rebuild_status bin/magic-render \
+    '            if status != 0:
+                if report_state(run.report) != before_report:' '            if False:
+                if report_state(run.report) != before_report:')"
+expect_failure render_ignores_rebuild_status "magic-render ignores the rebuild script's exit status" unit_tests "$c" test_tools.RenderTest test_tools.RenderRunTest
 
 # ---- session isolation of magic-lab (workstation) -------------------------------------------
 if [ -n "$site_env" ] && [ -n "$manifest" ]; then

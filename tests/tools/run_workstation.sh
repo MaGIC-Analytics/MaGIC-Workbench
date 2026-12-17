@@ -7,7 +7,8 @@
 #
 # Needs host Apptainer, the three images of fixtures/published_run/pipeline_info/
 # magic_kernels.json (in the local Docker daemon with --source docker-daemon, the default, or
-# reachable in the registry), network access for the host environment's packages, and
+# reachable in the registry), network access for the host environment's packages, the
+# magic-modules checkout beside this repository (the report theme and its rebuild script), and
 # optionally an NVIDIA GPU. Everything is written below WORK, temporary files too (TMPDIR and
 # APPTAINER_TMPDIR; without APPTAINER_CACHEDIR the image conversions use no Apptainer cache):
 #   WORK/site/site.env                 the site file

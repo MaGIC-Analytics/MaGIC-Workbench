@@ -6,14 +6,18 @@ tier and 02_mock_r.qmd on an R tier, the host environment, and its Python to run
 (the kernel websocket client is Tornado, which the host environment carries):
 
     <host prefix>/bin/python3 -I tests/tools/check_notebook_loop.py \\
-        --site-env FILE --manifest magic_kernels.json --work DIR
+        --site-env FILE --manifest magic_kernels.json --work DIR [--modules-dir DIR]
+
+The report theme with its rebuild script comes from the magic-modules checkout (default:
+beside this repository), copied into the run as secondary/notebooks/_magic_theme/.
 
 WORK is emptied first and must lie below one of the site's bind roots. Steps:
   1. build a run from fixtures/published_run/ (the published layout: two stage notebooks, their
      parameter files, a toy bundle each, _quarto.yml, index.qmd, jupytext.toml), with the
      manifest in pipeline_info/ and a small .h5ad written by the Python tier image;
-  2. magic-render the Python stage, then magic-render --assemble the R stage: _freeze/ and
-     secondary/report/ exist;
+  2. magic-render the Python stage (its last cell returns an HTML table, so its freeze names
+     two CDN scripts), then magic-render --assemble the R stage: the report holds HTML pages
+     only, the Python page shows the table and embeds both libraries, no page names the CDN;
   3. start magic-lab --local on the run; for each stage notebook: open it through
      /api/contents/...?type=notebook, start its kernel through /api/sessions, run every code
      cell (no error, a PNG figure), check that the kernel's temporary folder lies in the
@@ -24,7 +28,10 @@ WORK is emptied first and must lie below one of the site's bind roots. Steps:
      each report page shows the edited code and a new figure, every freeze hash matches, the
      report holds HTML pages only and the notebooks folder no new visible entry;
   5. stale guard: an edit saved without magic-render makes magic-render --assemble on the other
-     stage name the edited stage, exit 1, and leave the report untouched.
+     stage name the edited stage, exit 1, and leave the report untouched;
+  6. self-containment guard: a remote image in a notebook's text makes magic-render --assemble
+     exit 1 with the rebuild script's message naming the page and the reference and the tool's
+     message that the report must not be shared; after the fix the rebuild succeeds.
 One PASS/FAIL line per check; exit status 0 when all pass.
 """
 
@@ -53,6 +60,8 @@ from tornado.websocket import websocket_connect
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 FIXTURE = os.path.join(HERE, "fixtures", "published_run")
+THEME = os.path.join("modules", "magic", "quarto", "assemble", "assets", "theme")
+REMOTE_FIGURE = "![A remote figure](https://remote.invalid/figure.png)"
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(REPO, "kernels"))
 
@@ -116,6 +125,10 @@ def html_text(html):
 
 class Context:
     def __init__(self, args):
+        self.theme = os.path.join(os.path.abspath(args.modules_dir), THEME)
+        if not os.path.isfile(os.path.join(self.theme, "rebuild_report.sh")):
+            raise SystemExit("the report theme is missing: %s (this check needs the magic-modules checkout beside "
+                             "this repository, or --modules-dir)" % self.theme)
         self.site_file = os.path.abspath(args.site_env)
         self.site = mw.load_site(self.site_file)
         self.document = mw.load_manifest(args.manifest)
@@ -142,13 +155,17 @@ class Context:
         args = (["--assemble"] if assemble else []) + [os.path.join(self.notebooks, qmd)]
         result = self.tool("magic-render", *args)
         lines = [l for l in result.stdout.splitlines()
-                 if l.startswith(("render ", "assemble ", "freeze ", "report ", "magic-render", "Output created"))]
+                 if l.startswith(("render ", "rebuild ", "rebuild_report:", "freeze ", "report ", "magic-render",
+                                 "Output created"))]
         print("\n".join("  | " + l for l in lines))
         return result
 
 
 def build_run(ctx):
     shutil.copytree(FIXTURE, ctx.run)
+    # The report theme with its rebuild script comes from the magic-modules checkout, as a
+    # pipeline run publishes it.
+    shutil.copytree(ctx.theme, os.path.join(ctx.notebooks, "_magic_theme"))
     shutil.copy(os.path.join(ctx.site.release_dir(ctx.document["pipeline"], ctx.document["pipeline_version"]),
                              "magic_kernels.json"), os.path.join(ctx.run, "pipeline_info", "magic_kernels.json"))
     tier = next(t for t in ctx.document["tiers"] if t["language"] == "python")
@@ -357,6 +374,32 @@ def start_session(ctx):
     return process, server
 
 
+def freeze_text(notebooks, qmd):
+    with open(os.path.join(notebooks, "_freeze", qmd[:-4], "execute-results", "html.json")) as handle:
+        return handle.read()
+
+
+def check_self_contained(ctx, label):
+    """The pages the run's rebuild script wrote: HTML only, the Python page's table and its two
+    libraries embedded, no CDN reference anywhere."""
+    entries = sorted(os.listdir(ctx.report_dir))
+    report("%s_report_holds_html_only" % label, entries == ["01_mock_py.html", "02_mock_r.html", "index.html"],
+           str(entries))
+    with open(os.path.join(ctx.report_dir, "01_mock_py.html")) as handle:
+        python_page = handle.read()
+    report("%s_python_page_shows_table" % label, '<table class="dataframe' in python_page
+           and "cell00" in html_text(python_page))
+    report("%s_python_page_embeds_requirejs_and_jquery" % label,
+           "RequireJS 2.3.6" in python_page and "jQuery v3.5.1" in python_page)
+    cdn = [name for name in entries if "cdn.jsdelivr.net" in open(os.path.join(ctx.report_dir, name)).read()]
+    report("%s_no_page_names_the_cdn" % label, not cdn, str(cdn))
+    report("%s_python_freeze_rewritten" % label, "cdn.jsdelivr.net" not in freeze_text(ctx.notebooks, "01_mock_py.qmd")
+           and "_magic_theme/vendor/require.min.js" in freeze_text(ctx.notebooks, "01_mock_py.qmd"))
+    for qmd in STAGES:
+        report("%s_%s_freeze_hash_matches" % (label, qmd),
+               freeze_hash(ctx.notebooks, qmd) == md5(os.path.join(ctx.notebooks, qmd)))
+
+
 def check_report(ctx, before_images):
     for qmd, (_, before_line, after_line) in STAGES.items():
         page = os.path.join(ctx.report_dir, qmd[:-4] + ".html")
@@ -367,8 +410,6 @@ def check_report(ctx, before_images):
                "%d figure(s)" % len(images))
     for qmd in STAGES:
         report("%s_freeze_hash_matches" % qmd, freeze_hash(ctx.notebooks, qmd) == md5(os.path.join(ctx.notebooks, qmd)))
-    entries = sorted(os.listdir(ctx.report_dir))
-    report("report_holds_html_only", entries == ["01_mock_py.html", "02_mock_r.html", "index.html"], str(entries))
 
 
 def main():
@@ -376,6 +417,8 @@ def main():
     parser.add_argument("--site-env", required=True)
     parser.add_argument("--manifest", required=True)
     parser.add_argument("--work", required=True)
+    parser.add_argument("--modules-dir", default=os.path.join(os.path.dirname(REPO), "magic-modules"),
+                        help="the magic-modules checkout (default: beside this repository)")
     args = parser.parse_args()
     ctx = Context(args)
 
@@ -383,10 +426,12 @@ def main():
     visible = sorted(n for n in os.listdir(ctx.notebooks) if not n.startswith("."))
     first = ctx.render("01_mock_py.qmd")
     report("initial_render_python_stage", first.returncode == 0, first.stdout[-800:] if first.returncode else "")
+    report("python_freeze_names_the_cdn_before_assembly", "cdn.jsdelivr.net" in freeze_text(ctx.notebooks, "01_mock_py.qmd"))
     second = ctx.render("02_mock_r.qmd", assemble=True)
     report("initial_render_r_stage_and_assemble", second.returncode == 0, second.stdout[-800:] if second.returncode else "")
     if failures:
         return 1
+    check_self_contained(ctx, "initial")
     before_images = {qmd: page_images(os.path.join(ctx.report_dir, qmd[:-4] + ".html"))[1] for qmd in STAGES}
     for qmd in STAGES:
         report("%s_initial_freeze_hash_matches" % qmd,
@@ -404,9 +449,14 @@ def main():
     report("edited_stages_are_stale_before_render", stale_before == sorted(STAGES), str(stale_before))
     result = ctx.render("01_mock_py.qmd")
     report("render_edited_python_stage", result.returncode == 0, result.stdout[-800:] if result.returncode else "")
+    # A single-file render brings the CDN tags back into the freeze until the next assembly;
+    # neither state counts as stale.
+    report("single_render_brings_cdn_tags_back", "cdn.jsdelivr.net" in freeze_text(ctx.notebooks, "01_mock_py.qmd")
+           and freeze_hash(ctx.notebooks, "01_mock_py.qmd") == md5(os.path.join(ctx.notebooks, "01_mock_py.qmd")))
     result = ctx.render("02_mock_r.qmd", assemble=True)
     report("render_edited_r_stage_and_assemble", result.returncode == 0, result.stdout[-800:] if result.returncode else "")
     check_report(ctx, before_images)
+    check_self_contained(ctx, "after_edit")
     now_visible = sorted(n for n in os.listdir(ctx.notebooks) if not n.startswith("."))
     report("no_new_visible_entry_in_notebooks", now_visible == sorted(visible + ["_freeze"]), str(now_visible))
 
@@ -421,6 +471,30 @@ def main():
     after = {n: os.stat(os.path.join(ctx.report_dir, n)).st_mtime_ns for n in os.listdir(ctx.report_dir)}
     report("stale_guard_report_untouched", after == report_state)
     report("stale_guard_no_render_ran", "render 01_mock_py.qmd" not in result.stdout)
+
+    # Self-containment guard: a remote image in a notebook's text makes the rebuild fail, and
+    # the user is told that the report folder now holds pages that must not be shared.
+    r_path = os.path.join(ctx.notebooks, "02_mock_r.qmd")
+    with open(r_path) as handle:
+        clean = handle.read()
+    with open(r_path, "w") as handle:
+        handle.write(clean.replace("## Extend this analysis", REMOTE_FIGURE + "\n\n## Extend this analysis", 1))
+    result = ctx.render("02_mock_r.qmd")
+    report("guard_planted_stage_renders", result.returncode == 0, result.stdout[-800:] if result.returncode else "")
+    result = ctx.render("01_mock_py.qmd", assemble=True)
+    print("\n".join("  | " + l for l in result.stdout.splitlines()
+                    if l.startswith(("rebuild_report:", "magic-render:")) or "share" in l))
+    report("guard_failure_exits_non_zero", result.returncode == 1, "exit %d" % result.returncode)
+    report("guard_failure_names_page_and_reference",
+           re.search(r"rebuild_report: page 02_mock_r\.html is not self-contained: .*remote\.invalid", result.stdout)
+           is not None)
+    report("guard_failure_says_report_must_not_be_shared",
+           "do not share it until magic-render --assemble succeeds" in result.stdout)
+    with open(r_path, "w") as handle:
+        handle.write(clean)
+    result = ctx.render("02_mock_r.qmd", assemble=True)
+    report("guard_recovers_after_fix", result.returncode == 0, result.stdout[-800:] if result.returncode else "")
+    check_self_contained(ctx, "recovered")
 
     if failures:
         print("%d check(s) failed: %s" % (len(failures), ", ".join(failures)))

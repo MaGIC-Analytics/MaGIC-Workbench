@@ -140,7 +140,7 @@ browser and out of Quarto's project walk. They are kept after the session for th
 ## `magic-render`
 
 ```
-magic-render [--assemble] [--site-env FILE] <path/to/stage.qmd>
+magic-render [--assemble] [--network auto|none|host] [--site-env FILE] <path/to/stage.qmd>
 ```
 
 The notebook must be in `<run_dir>/secondary/notebooks/` and listed in the run's
@@ -152,11 +152,35 @@ the kernel's three conditions). The render executes the notebook and refreshes
 and the XDG folders point into that session folder (`secondary/notebooks/.magic-render-…`,
 removed at the end); a writable `HOME` is also where CuPy keeps its kernel cache.
 
-`--assemble` then rebuilds the report: every stage's `.qmd` must match its freeze (`md5` equal
-to the freeze `hash`), otherwise the stages to render first are named and nothing is rebuilt
-(this is checked before the single-file render too). The whole project renders in the
-assembly image with frozen results only, then `secondary/report/site_libs` and
-`secondary/report/search.json` are removed: the report folder holds HTML pages only.
+`--assemble` then rebuilds the report with the run's own rebuild script,
+`secondary/notebooks/_magic_theme/rebuild_report.sh`, which the pipeline's report step
+publishes with the report theme (the same file the pipeline ran):
+
+- Every stage's `.qmd` must match its freeze (`md5` equal to the freeze `hash`); this is checked
+  before anything runs and again after the single-file render. Otherwise the stages to render
+  first are named and nothing is rebuilt. A run without the script is refused, naming the
+  missing file.
+- The script runs as `bash _magic_theme/rebuild_report.sh` from the notebooks folder in the
+  assembly image, with `HOME`, `TMPDIR` and the XDG folders in the hidden session folder. It
+  rewrites the CDN script tags that HTML cell outputs leave in freeze entries to the vendored
+  copies in `_magic_theme/vendor/` (the freeze `hash` is untouched), renders the whole project
+  with frozen results only, leaves HTML pages only in `secondary/report/`, and checks every
+  page for self-containment. Its messages (`rebuild_report: …`) are shown as they come, and its
+  failure is the tool's failure.
+- A later single-file render of a Python stage brings the CDN tags back into that stage's
+  freeze until the next `--assemble`; neither state counts as stale.
+- `--network` sets the network of the assembly container: `none` (Apptainer's
+  `--net --network none`, loopback only), `host`, or `auto` (default): `none` when Apptainer
+  allows it for the user (checked with a short probe), else `host` with a note. The rebuild
+  fetches nothing either way, and its self-containment check does not depend on the network.
+
+When the rebuild fails, the tool says whether `secondary/report/` was changed. The script
+writes the new pages before it checks them, so after a failed self-containment check the
+report folder holds the rejected pages: the message says that the report is not
+self-contained or incomplete and must not be shared until `magic-render --assemble` succeeds.
+A failure before rendering (a stale stage, a remote reference left in a freeze entry) leaves
+the report as it was, and the message says so.
+
 `MAGIC_RENDER_DRY_RUN=1` prints the `apptainer` commands instead of running them.
 
 ## Tests
@@ -209,7 +233,8 @@ It runs the workflow with Docker into `DIR/site/data/run` (with `-profile docker
 run's release into a simulated shared root (`magic-deploy-kernels --source docker-daemon`),
 starts `magic-lab --local` on the run, opens both notebooks through the Jupyter contents API,
 runs their cells on the release kernels, saves them unchanged (byte-identical), edits one plot
-line, runs `magic-render --assemble`, and checks that the report page changed and that every
+line, runs `magic-render --assemble`, and checks that the report page shows the edit and its
+HTML tables with require.js and jQuery embedded, that no page refers to the CDN, and that every
 freeze hash matches. `--nfx` runs Nextflow through the `nfx` wrapper of MaGIC-Containers
 (`containers/magic-devtools/nfx`) instead of `nextflow` from `PATH`. It is not run in CI.
 
@@ -220,8 +245,8 @@ freeze hash matches. `--nfx` runs Nextflow through the `nfx` wrapper of MaGIC-Co
 - **tools**: the `schemas/` and tool unit tests, `bash -n` on every shell script, a compile
   of every Python file, and the host environment installer test;
 - **verification**: checks out MaGIC-Modules (at the commit in the workflow variable
-  `MAGIC_MODULES_SHA`, updated together with the include paths of `verification/main.nf`) and
-  MaGIC-TestData beside this repository, frees disk space, then runs `nextflow lint`, the
+  `MAGIC_MODULES_SHA`, updated together with the include paths of `verification/main.nf`)
+  beside this repository, frees disk space, then runs `nextflow lint`, the
   parity check, the stub run under a time limit, the nf-test suite with Docker and the
   `-resume` check.
 

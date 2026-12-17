@@ -93,7 +93,8 @@ the two shipped notebooks).
                                     tables/PRJ042.r_session.tsv
   secondary/notebooks/              01_mock_py.qmd, 01_mock_py.params.yml, 02_mock_r.qmd,
                                     02_mock_r.params.yml, _freeze/<stage>/, _quarto.yml,
-                                    index.qmd, jupytext.toml, _magic_theme/
+                                    index.qmd, jupytext.toml,
+                                    _magic_theme/ (theme, rebuild_report.sh, vendor/)
   secondary/report/                 index.html, 01_mock_py.html, 02_mock_r.html
   pipeline_info/                    magic_kernels.json, software_versions.yml,
                                     execution_report.html, execution_timeline.html,
@@ -128,9 +129,16 @@ the warning `gpu_not_visible` and the status stays `ok`.
   `jupytext: text_representation:` block and the full `kernelspec` block (display name equal
   to the tier's `display_name`), options only as `#|` lines, one blank line between blocks.
   Each loads its params file, finds its bundles through their manifests, loads the data and
-  draws every figure itself, and ends with a section for interactive extension. A Python
-  notebook prints tables as text: an HTML output (a pandas DataFrame shown as the value of a
-  cell) makes Quarto add require.js and jQuery from a CDN to the page.
+  draws every figure itself, and ends with a section for interactive extension.
+- **HTML cell outputs** (a pandas DataFrame as the value of a cell, as in `01_mock_py.qmd`):
+  for these Quarto's Jupyter engine records two script tags in the stage's freeze entry,
+  `require.min.js` and `jquery.min.js` from `cdn.jsdelivr.net`. A stage render fetches
+  nothing, so it works without a network, and its published freeze entry keeps those tags.
+  The report assembly runs `_magic_theme/rebuild_report.sh` (shipped with the theme of
+  `quarto/assemble`, and also run by `magic-render --assemble`): in its own copy of the freeze
+  entries it points the two tags at the copies in `_magic_theme/vendor/`, renders, and fails
+  naming the page if any page still refers to something outside itself. Every report page
+  therefore embeds both libraries and is self-contained.
 - **`assets/magic_kernels.json`** names the tiers, the assembly image and the tier of each
   notebook; it is written unchanged to `pipeline_info/` and is what `magic-deploy-kernels`,
   `magic-lab` and `magic-render` read.
@@ -152,7 +160,7 @@ bash tests/check_resume.sh --work DIR           # -resume after a notebook edit
 
 | Test | What it checks |
 |---|---|
-| `tests/main.nf.test` | one run on the CPU: both bundles valid (`tests/schemas/validate_manifest.py` of MaGIC-Modules, the two module names allowed), module names equal the directory keys, `gpu_not_visible`, the `.h5ad`, the R table equal to the Python stage's counts; the R stage initialised no Python; the notebook project (the notebooks as shipped, freeze `hash` = md5, params paths resolve from `secondary/notebooks/`, display names equal the kernels file's); the report (exactly the three pages, self-contained with CSS data URIs decoded, two figures and folded code per stage page); no visible `tmp` in any task directory; `pipeline_info/magic_kernels.json` byte-identical to the asset and valid |
+| `tests/main.nf.test` | one run on the CPU: both bundles valid (`tests/schemas/validate_manifest.py` of MaGIC-Modules, the two module names allowed), module names equal the directory keys, `gpu_not_visible`, the `.h5ad`, the R table equal to the Python stage's counts; the R stage initialised no Python; the notebook project (the notebooks as shipped, freeze `hash` = md5, params paths resolve from `secondary/notebooks/`, display names equal the kernels file's); the report (exactly the three pages, self-contained with CSS data URIs decoded, two figures and folded code per stage page; the Python page's HTML tables with require.js and jQuery embedded and no page naming the CDN; `_magic_theme/` with `rebuild_report.sh` and `vendor/`; the published Python freeze entry as the stage rendered it); no visible `tmp` in any task directory; `pipeline_info/magic_kernels.json` byte-identical to the asset and valid |
 | `tests/cli_text_params.nf.test` | values given as command-line text: `--expect_gpu false` is false, `--n_cells 80` the integer 80; `--expect_gpu true` without a GPU stops the Python stage with its message; values of the wrong type stop the run at start-up |
 | `tests/stub.nf.test` | stub run: every process, the published layout, `pipeline_info/` |
 | `tests/check_parity.sh` | `schemas/validate_kernels.py` on the asset; `schemas/check_parity.py` on the asset, the container directives of `modules/` and of the two included modules, `config -flat`, `inspect` and the stage-to-process map; then, in copies of the workflow, a stage alias pointed at the other tier (`P_STAGE`) and a module container at another version (`P_DRIFT`) must fail |

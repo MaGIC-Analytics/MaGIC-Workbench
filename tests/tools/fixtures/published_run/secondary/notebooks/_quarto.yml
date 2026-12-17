@@ -8,17 +8,25 @@ project:
 execute:
   freeze: true
 website:
-  title: MaGIC test report
+  title: "MaGIC analysis report"
   search: false
+  favicon: _magic_theme/MaGIC_Icon_0f344c.svg
   navbar:
+    logo: _magic_theme/MaGIC_Logo_KO.svg
+    logo-alt: MaGIC
     left:
       - href: index.qmd
         text: Overview
-      - href: 01_mock_py.qmd
-        text: Python stage
-      - href: 02_mock_r.qmd
-        text: R stage
+      - 01_mock_py.qmd
+      - 02_mock_r.qmd
+  page-footer:
+    center: '[]{.magic-lockup role="img" aria-label="MaGIC, Molecular and Genomics Informatics Core"}'
 format:
   html:
     embed-resources: true
     code-fold: true
+    theme:
+      light: [default, _magic_theme/magic-light.scss]
+      dark: [slate, _magic_theme/magic-dark.scss]
+    respect-user-color-scheme: true
+    css: _magic_theme/fonts.css

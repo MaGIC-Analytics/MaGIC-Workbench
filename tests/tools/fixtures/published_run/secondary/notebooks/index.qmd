@@ -1,5 +1,16 @@
 ---
-title: MaGIC test report
+title: "MaGIC analysis report"
 ---
 
-Two stage notebooks of a toy run: one on the Python GPU tier, one on the R tier.
+::: {.magic-analysis data-magic-analysis-id="PRJ042"}
+Analysis [PRJ042]{.magic-analysis-id}
+:::
+
+::: {.magic-text data-magic-text="introduction"}
+Each page of this report is one stage of the analysis: the code of the stage, folded under "Code", and the results it produced when the stage was run.
+:::
+
+## Stages
+
+- [01_mock_py](01_mock_py.qmd){data-magic-stage="01_mock_py"}
+- [02_mock_r](02_mock_r.qmd){data-magic-stage="02_mock_r"}

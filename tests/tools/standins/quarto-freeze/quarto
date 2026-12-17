@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Stand-in for `quarto render <stage>.qmd [options]` in the magic-render tests: writes
+# _freeze/<stage>/execute-results/html.json with the md5 of <stage>.qmd as its hash, as a
+# single-file render with execute: freeze: true does, and nothing else. Any other use fails.
+set -euo pipefail
+[ "${1:-}" = render ] && [ -n "${2:-}" ] || { echo "quarto stand-in: unsupported: $*" >&2; exit 1; }
+qmd="$2"
+stage="$(basename "$qmd" .qmd)"
+mkdir -p "_freeze/$stage/execute-results"
+printf '{"hash": "%s"}\n' "$(md5sum < "$qmd" | cut -c1-32)" > "_freeze/$stage/execute-results/html.json"

@@ -19,10 +19,14 @@ first and holds the session's home, temporary files and log. Steps:
   3. in the Python notebook, change one plot line, run the cell, save: exactly that line changed;
   4. stop the session; magic-render --assemble the Python notebook: its report page shows the
      edited line and a new figure, every freeze hash equals the md5 of its notebook, the report
-     holds HTML pages only, and the notebooks folder holds no new visible entry.
+     holds HTML pages only, and the notebooks folder holds no new visible entry; the Python page
+     shows its HTML tables with require.js and jQuery embedded, no page names the CDN, and the
+     Python freeze entry (which named the CDN as the workflow published it) now names the
+     scripts in _magic_theme/vendor/, its hash still the md5 of the notebook.
 One PASS/FAIL line per check; exit status 0 when all pass.
 
-The session client (Server, Kernel, start_session) is the one of tests/tools/check_notebook_loop.py.
+The session client (Server, Kernel, start_session) and the file helpers (md5, freeze_hash,
+freeze_text, page_images, html_text) are those of tests/tools/check_notebook_loop.py.
 """
 
 import argparse
@@ -141,6 +145,10 @@ def main():
     stages = sorted(ctx.document["notebooks"])
     visible = sorted(n for n in os.listdir(ctx.notebooks) if not n.startswith("."))
     before_pages = {q: loop.page_images(os.path.join(ctx.report_dir, q[:-4] + ".html"))[1] for q in stages}
+    # As the workflow published it, the Python freeze entry is the stage render's output: it
+    # still names the CDN scripts Quarto records for HTML outputs (only the assembly's own copy
+    # was rewritten).
+    report("published_python_freeze_names_the_cdn", "cdn.jsdelivr.net" in loop.freeze_text(ctx.notebooks, "01_mock_py.qmd"))
 
     process, server = loop.start_session(ctx)
     print("session: http://127.0.0.1:%s (log %s)" % (server.base.rsplit(":", 1)[1], os.path.join(work, "lab.log")), flush=True)
@@ -166,6 +174,14 @@ def main():
     text = loop.html_text(html)
     report("%s_report_page_shows_edit" % qmd, after.strip() in text and before.strip() not in text)
     report("%s_report_figure_changed" % qmd, bool(images) and images != before_pages[qmd], "%d figure(s)" % len(images))
+    report("%s_report_page_shows_html_table" % qmd, '<table class="dataframe' in html and "cupy_kernel" in text)
+    report("%s_report_page_embeds_requirejs_and_jquery" % qmd, "RequireJS 2.3.6" in html and "jQuery v3.5.1" in html)
+    cdn = [n for n in sorted(os.listdir(ctx.report_dir)) if "cdn.jsdelivr.net" in open(os.path.join(ctx.report_dir, n)).read()]
+    report("no_report_page_names_the_cdn", not cdn, str(cdn))
+    freeze = loop.freeze_text(ctx.notebooks, qmd)
+    report("%s_published_freeze_points_at_vendored_scripts" % qmd,
+           "cdn.jsdelivr.net" not in freeze and "_magic_theme/vendor/require.min.js" in freeze
+           and "_magic_theme/vendor/jquery.min.js" in freeze)
     for q in stages:
         report("%s_freeze_hash_matches" % q, loop.freeze_hash(ctx.notebooks, q) == loop.md5(os.path.join(ctx.notebooks, q)))
     entries = sorted(os.listdir(ctx.report_dir))

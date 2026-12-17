@@ -7,10 +7,8 @@
 #     (the verification job pulls them; magic-py-gpu-base is 11.2 GB unpacked);
 #   - MaGIC-Analytics/MaGIC-Modules: the verification workflow includes its quarto/stage and
 #     quarto/assemble modules from a checkout beside this repository, at the commit named by
-#     MAGIC_MODULES_SHA below;
-#   - MaGIC-Analytics/MaGIC-TestData readable by this workflow. If it is not public, define the
-#     repository secret MAGIC_CI_READ_TOKEN (a read-only token) and the checkout uses it instead
-#     of github.token.
+#     MAGIC_MODULES_SHA below (the report theme, with its rebuild script and the vendored
+#     scripts, comes from the same checkout).
 # The runners have no GPU: the verification workflow runs its Python GPU stage on the CPU, which
 # the stage records with the warning code gpu_not_visible.
 
@@ -35,7 +33,6 @@ env:
   # with the include paths of verification/main.nf whenever those modules change. The job
   # refuses to run while this is not a full 40-character commit SHA.
   MAGIC_MODULES_SHA: REPLACE_WITH_MAGIC_MODULES_COMMIT_SHA
-  MAGIC_TESTDATA_BASE: ${{ github.workspace }}/magic-testdata
   NXF_ANSI_LOG: false
 
 jobs:
@@ -124,15 +121,6 @@ jobs:
           repository: MaGIC-Analytics/MaGIC-Modules
           ref: ${{ env.MAGIC_MODULES_SHA }}
           path: magic-modules
-          persist-credentials: false
-
-      - name: Check out MaGIC-TestData beside it
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          repository: MaGIC-Analytics/MaGIC-TestData
-          ref: main
-          path: magic-testdata
-          token: ${{ secrets.MAGIC_CI_READ_TOKEN || github.token }}
           persist-credentials: false
 
       - name: Set up Java 21

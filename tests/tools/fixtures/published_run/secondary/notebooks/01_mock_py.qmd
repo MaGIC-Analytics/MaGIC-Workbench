@@ -45,5 +45,5 @@ plt.show()
 Edit the cell below or add cells after it; they run on the same kernel.
 
 ```{python}
-print(adata.obs["cluster"].value_counts().sort_index())
+adata.obs.head()
 ```

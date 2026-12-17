@@ -40,8 +40,7 @@ print(f"{p['analysis_id']}: {adata.n_obs} cells x {adata.n_vars} genes")
 #| label: gpu-diagnostics
 codes = [w.split(":")[0] for w in manifest["warnings"]]
 print("Warnings of the analysis task:", ", ".join(codes) or "none")
-diagnostics = pd.read_csv(artifacts["gpu_diagnostics"], sep="\t", dtype=str, keep_default_na=False)
-print(diagnostics.to_string(index=False))
+pd.read_csv(artifacts["gpu_diagnostics"], sep="\t", dtype=str, keep_default_na=False)
 ```
 
 ## Embedding and counts
@@ -76,5 +75,5 @@ Edit the cell below or add cells after it; they run on the same kernel.
 
 ```{python}
 #| label: extend-example
-print(adata.obs.groupby("cluster", observed=True)["n_counts"].describe())
+adata.obs.groupby("cluster", observed=True)["n_counts"].describe()
 ```

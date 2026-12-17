@@ -48,6 +48,24 @@ MANIFEST = {
 }
 
 
+# A stand-in for the run's report rebuild script, steered by STUB_REBUILD: ok writes three
+# pages; fail writes one page and reports it as not self-contained; fail-early stops first.
+STUB_REBUILD = """#!/usr/bin/env bash
+set -euo pipefail
+[ -f _quarto.yml ] || [ -d _freeze ] || { echo "rebuild_report: not in the project folder" >&2; exit 1; }
+case "${STUB_REBUILD:-ok}" in
+    fail-early) echo "rebuild_report: stage 01_mock_py: a remote reference" >&2; exit 1 ;;
+esac
+mkdir -p ../report
+for page in index 01_mock_py 02_mock_r; do echo "<html>$page</html>" > "../report/$page.html"; done
+if [ "${STUB_REBUILD:-ok}" = fail ]; then
+    echo "rebuild_report: page 02_mock_r.html is not self-contained: resource not embedded: https://remote.invalid/x.png" >&2
+    exit 1
+fi
+echo "rebuild_report: 3 page(s) written to ../report, each self-contained" >&2
+"""
+
+
 def load_tool(name):
     loader = importlib.machinery.SourceFileLoader(name.replace("-", "_"), os.path.join(BIN, name))
     spec = importlib.util.spec_from_loader(loader.name, loader)
@@ -729,7 +747,9 @@ class LabTest(SiteTestCase):
 # magic-render: checks, freeze guard, dry run
 # --------------------------------------------------------------------------------------------
 
-class RenderTest(SiteTestCase):
+class RenderSetup(SiteTestCase):
+    """A run with two stage notebooks, their freeze entries, the images and a rebuild script."""
+
     def setUp(self):
         super().setUp()
         self.render_tool = os.path.join(BIN, "magic-render")
@@ -742,6 +762,8 @@ class RenderTest(SiteTestCase):
         write(os.path.join(self.notebooks, "unlisted.qmd"), "---\ntitle: x\n---\n")
         for image, version in mw.manifest_images(MANIFEST):
             write(self.site.image_path(image, version), "image\n")
+        self.report = os.path.join(self.run_dir, "secondary", "report")
+        write(os.path.join(self.notebooks, "_magic_theme", "rebuild_report.sh"), STUB_REBUILD, 0o755)
 
     def freeze(self, qmd):
         with open(os.path.join(self.notebooks, qmd), "rb") as handle:
@@ -756,6 +778,8 @@ class RenderTest(SiteTestCase):
         return subprocess.run([sys.executable, self.render_tool, "--site-env", self.site_file] + list(args),
                               env=environ, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
 
+
+class RenderTest(RenderSetup):
     def test_unlisted_notebook_refused(self):
         result = self.render(os.path.join(self.notebooks, "unlisted.qmd"))
         self.assertEqual(result.returncode, 2)
@@ -781,7 +805,7 @@ class RenderTest(SiteTestCase):
         self.assertTrue(home.startswith(os.path.join(self.notebooks, ".magic-render-")), home)
         self.assertIn("APPTAINERENV_TMPDIR=%s/.tmp" % home, lines)
         self.assertEqual(sorted(n for n in os.listdir(self.notebooks)),
-                         ["01_mock_py.qmd", "02_mock_r.qmd", "_freeze", "unlisted.qmd"])
+                         ["01_mock_py.qmd", "02_mock_r.qmd", "_freeze", "_magic_theme", "unlisted.qmd"])
 
     def test_nv_conditions(self):
         stage = os.path.join(self.notebooks, "01_mock_py.qmd")
@@ -793,7 +817,30 @@ class RenderTest(SiteTestCase):
     def test_assemble_dry_run(self):
         result = self.render("--assemble", os.path.join(self.notebooks, "02_mock_r.qmd"))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(self.site.image_path("magic-quarto-assemble", "1.0.0"), result.stdout.splitlines())
+        lines = result.stdout.splitlines()
+        assembly = self.site.image_path("magic-quarto-assemble", "1.0.0")
+        self.assertIn(assembly, lines)
+        command = lines[lines.index(assembly) + 1:]
+        self.assertEqual(command, ["bash", "_magic_theme/rebuild_report.sh"])
+        rebuild = lines[lines.index("# rebuild the report in ghcr.io/magic-analytics/magic-quarto-assemble:1.0.0"
+                                    " without network"):]
+        self.assertEqual(rebuild[rebuild.index("--net"):rebuild.index("--net") + 3], ["--net", "--network", "none"])
+        self.assertEqual(rebuild[rebuild.index("--pwd") + 1], self.notebooks)
+        for name in ("TMPDIR", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR"):
+            value = [l.split("=", 1)[1] for l in rebuild if l.startswith("APPTAINERENV_%s=" % name)][0]
+            self.assertTrue(value.startswith(os.path.join(self.notebooks, ".magic-render-")), value)
+
+    def test_assemble_network_host(self):
+        result = self.render("--assemble", "--network", "host", os.path.join(self.notebooks, "02_mock_r.qmd"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("--net", result.stdout.splitlines())
+
+    def test_assemble_without_rebuild_script(self):
+        os.unlink(os.path.join(self.notebooks, "_magic_theme", "rebuild_report.sh"))
+        result = self.render("--assemble", os.path.join(self.notebooks, "02_mock_r.qmd"))
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("_magic_theme/rebuild_report.sh is missing", result.stderr)
+        self.assertNotIn("quarto", result.stdout)
 
     def test_assemble_refuses_stale_stage(self):
         with open(os.path.join(self.notebooks, "01_mock_py.qmd"), "a") as handle:
@@ -809,6 +856,60 @@ class RenderTest(SiteTestCase):
         result = self.render(os.path.join(self.notebooks, "02_mock_r.qmd"))
         self.assertEqual(result.returncode, 2)
         self.assertIn("magic-deploy-kernels", result.stderr)
+
+
+class RenderRunTest(RenderSetup):
+    """magic-render run for real with stand-ins: apptainer runs the command on this machine,
+    quarto writes the freeze entry, and the run's rebuild script is a stub."""
+
+    def run_render(self, *args, stub="ok"):
+        self.log = os.path.join(self.tmp, "apptainer.calls")
+        environ = {"PATH": ":".join([os.path.join(STANDINS, "apptainer-recorder"),
+                                     os.path.join(STANDINS, "quarto-freeze"),
+                                     os.path.join(STANDINS, "nvidia-smi-fail"), SYSTEM_PATH]),
+                   "HOME": self.tmp, "MAGIC_STANDIN_LOG": self.log, "STUB_REBUILD": stub}
+        return subprocess.run([sys.executable, self.render_tool, "--site-env", self.site_file] + list(args),
+                              env=environ, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+
+    def calls(self):
+        with open(self.log) as handle:
+            return [line.rstrip("\n").split("\t") for line in handle]
+
+    def test_assemble_runs_rebuild_script(self):
+        result = self.run_render("--assemble", os.path.join(self.notebooks, "02_mock_r.qmd"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("rebuild_report: 3 page(s) written", result.stderr)
+        self.assertIn("report rebuilt", result.stdout)
+        execs = [c for c in self.calls() if c[0] == "exec" and c[-2:] == ["bash", "_magic_theme/rebuild_report.sh"]]
+        self.assertEqual(len(execs), 1)
+        self.assertIn(self.site.image_path("magic-quarto-assemble", "1.0.0"), execs[0])
+        self.assertIn("none", execs[0])
+        self.assertEqual(sorted(os.listdir(self.report)), ["01_mock_py.html", "02_mock_r.html", "index.html"])
+        self.assertFalse([n for n in os.listdir(self.notebooks) if n.startswith(".magic-render-")])
+
+    def test_rebuild_failure_reaches_user(self):
+        write(os.path.join(self.report, "02_mock_r.html"), "previous page\n")
+        result = self.run_render("--assemble", os.path.join(self.notebooks, "02_mock_r.qmd"), stub="fail")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("rebuild_report: page 02_mock_r.html is not self-contained", result.stderr)
+        self.assertIn("the report rebuild failed (exit 1)", result.stderr)
+        self.assertIn("do not share it until magic-render --assemble succeeds", result.stderr)
+        self.assertNotIn("report rebuilt", result.stdout)
+
+    def test_rebuild_failure_before_writing(self):
+        write(os.path.join(self.report, "02_mock_r.html"), "previous page\n")
+        result = self.run_render("--assemble", os.path.join(self.notebooks, "02_mock_r.qmd"), stub="fail-early")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("rebuild_report: stage 01_mock_py:", result.stderr)
+        self.assertIn("%s was not changed" % self.report, result.stderr)
+        with open(os.path.join(self.report, "02_mock_r.html")) as handle:
+            self.assertEqual(handle.read(), "previous page\n")
+
+    def test_single_render_does_not_run_rebuild(self):
+        result = self.run_render(os.path.join(self.notebooks, "02_mock_r.qmd"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse([c for c in self.calls() if "_magic_theme/rebuild_report.sh" in c])
+        self.assertFalse(os.path.exists(self.report))
 
 
 if __name__ == "__main__":
