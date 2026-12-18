@@ -22,8 +22,9 @@ summary. Codes:
   layout_secondary       secondary/ holds notebooks/, report/ and the two bundles
                          <id>.mock_py_gpu and <id>.mock_r_anndata, nothing else
   layout_notebooks       secondary/notebooks/ holds _quarto.yml, index.qmd, jupytext.toml,
-                         _magic_theme/ (with rebuild_report.sh), _freeze/, and <stage>.qmd and
-                         <stage>.params.yml for every notebook of magic_kernels.json, nothing else
+                         _magic_theme/ (with rebuild_report.sh), _freeze/, the shared file
+                         magic_verification.yml, and <stage>.qmd and <stage>.params.yml for
+                         every notebook of magic_kernels.json, nothing else
   layout_freeze          _freeze/<stage>/execute-results/html.json and a non-empty
                          _freeze/<stage>/figure-html/ for every stage
   layout_report          secondary/report/ holds index.html and <stage>.html for every stage,
@@ -42,6 +43,8 @@ summary. Codes:
                          in the Python bundle's manifest
   r_stage_no_python      the R task's session record: no Python initialised, none on PATH
   freeze_hashes          every stage's freeze hash equals the md5 of its published .qmd
+  shared_records         every stage's record of shared files (_freeze/<stage>/magic_shared.md5)
+                         names exactly the published shared file, with its md5
   params_paths           every bundle and primary path of every params file resolves from
                          secondary/notebooks/ to something inside the run folder; a bundle path
                          names a bundle with a manifest.json whose module is the params key
@@ -53,9 +56,10 @@ nvidia-smi; it is restricted only by CUDA_VISIBLE_DEVICES. The device counts of 
 PyTorch are therefore what the GPU checks judge.
 
 The self-containment rules mirror the GUARD program of _magic_theme/rebuild_report.sh (the
-report theme of MaGIC-Modules' quarto/assemble module, published with the run), rules a, b and
-c: resource tags, CSS in data: stylesheets and <style> elements, and forbidden text outside
-data: URIs and the embedded plotly.js library. That script needs jq, which a login node may not
+report theme of MaGIC-Modules' quarto/assemble module, published with the run), rules a to d:
+resource tags, CSS in data: stylesheets and <style> elements, forbidden text outside data: URIs
+and embedded plotly.js libraries (any version), and ES module imports from a remote host in
+scripts (inline, or data: URIs decoded). That script needs jq, which a login node may not
 have; the unit test of this file runs the script's own jq program on the same pages and
 requires the same findings.
 
@@ -81,6 +85,8 @@ DEFAULT_MODULES_DIR = os.path.join(os.path.dirname(REPO), "magic-modules")
 MODULES = ("mock_py_gpu", "mock_r_anndata")
 SECTIONS = ("single_cell",)
 NOTEBOOK_FILES = ("_quarto.yml", "index.qmd", "jupytext.toml")
+SHARED_FILES = ("magic_verification.yml",)
+SHARED_RECORD = "magic_shared.md5"
 THEME_SCRIPT = os.path.join("_magic_theme", "rebuild_report.sh")
 
 
@@ -198,7 +204,10 @@ _RESOURCE = re.compile(r"<(?:script|link|img|iframe|source|embed|object|video|au
 _CSS_DATA = re.compile(r"data:text/css(;base64)?,([^\"'\s)]*)")
 _STYLE = re.compile(r"<style[^>]*>([\s\S]*?)</style>")
 _CSS_URL = re.compile(r"url\(\s*[\"']?\s*([^\"')\s]*)")
-_PLOTLY = re.compile(r"<script>\s*/\*\*\s*\*\s*plotly\.js v2\.[0-9]+\.[0-9]+\s[\s\S]*?</script>")
+_PLOTLY = re.compile(r"<script[^>]*>\s*/\*\*\s*\*\s*plotly\.js v[0-9]+\.[0-9]+\.[0-9]+\s[\s\S]*?</script>")
+_SCRIPT = re.compile(r"<script[^>]*>([\s\S]*?)</script>")
+_JS_DATA = re.compile(r"data:(?:application|text)/(?:x-)?javascript(;base64)?,([^\"'\s)]*)")
+_MODULE_IMPORT = re.compile(r"(?:\bimport\s*\(?\s*|\bfrom\s*)[\"'`]((?:https?:)?//[^\"'`\s]*)")
 _PERCENT = re.compile(r"%([0-9A-Fa-f]{2})")
 FORBIDDEN = ("file:/", "url(http", "url(\"http", "url('http", "fonts.googleapis", "cdn.", "site_libs", "search.json",
              "_magic_theme/")
@@ -247,7 +256,20 @@ def page_problems(html):
         found.extend(_css_problems(match.group(1), "a <style> element"))
     text = _strip_data(_PLOTLY.sub("<script></script>", html))
     found.extend("page contains %s" % pattern for pattern in FORBIDDEN if pattern in text)
+    for match in _SCRIPT.finditer(text):
+        found.extend(_module_imports(match.group(1), "a <script> element"))
+    for match in _JS_DATA.finditer(html):
+        try:
+            js = _base64decode(match.group(2)) if match.group(1) else _urldecode(match.group(2))
+        except (ValueError, TypeError):
+            found.append("a data: script that cannot be decoded")
+            continue
+        found.extend(_module_imports(_PLOTLY.sub("<script></script>", js), "a data: script"))
     return sorted(set(found))
+
+
+def _module_imports(js, where):
+    return ["remote module imported in %s: %s" % (where, m.group(1)[:120]) for m in _MODULE_IMPORT.finditer(js)]
 
 
 # --------------------------------------------------------------------------------------------
@@ -333,7 +355,7 @@ class Run:
         if not os.path.isdir(self.notebooks):
             raise Problem("no %s" % self.notebooks)
         stages = self.stages()
-        expected = sorted(list(NOTEBOOK_FILES) + ["_freeze", "_magic_theme"]
+        expected = sorted(list(NOTEBOOK_FILES) + list(SHARED_FILES) + ["_freeze", "_magic_theme"]
                           + ["%s.qmd" % s for s in stages] + ["%s.params.yml" % s for s in stages])
         actual = visible(self.notebooks)
         problems = []
@@ -477,6 +499,23 @@ class Run:
             raise Problem("; ".join(problems))
         return "freeze hash = md5 of the .qmd for %s" % ", ".join(details)
 
+    def check_shared_records(self):
+        expected = "".join("%s  %s\n" % (md5_file(os.path.join(self.notebooks, name)), name)
+                           for name in sorted(SHARED_FILES) if os.path.isfile(os.path.join(self.notebooks, name)))
+        problems = []
+        for stage in self.stages():
+            path = os.path.join(self.notebooks, "_freeze", stage, SHARED_RECORD)
+            if not os.path.isfile(path):
+                problems.append("no _freeze/%s/%s" % (stage, SHARED_RECORD))
+                continue
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                record = handle.read()
+            if record != expected:
+                problems.append("_freeze/%s/%s is %r, expected %r" % (stage, SHARED_RECORD, record[:200], expected))
+        if problems:
+            raise Problem("; ".join(problems))
+        return "each stage recorded %s with its md5" % ", ".join(SHARED_FILES)
+
     def check_params_paths(self):
         root = os.path.realpath(self.root)
         problems, count = [], 0
@@ -529,7 +568,7 @@ def checks_for(expect_gpu):
                   "gpu_torch_cuda_op", "gpu_cuda_visible_devices_set"]
     else:
         names += ["gpu_warning_code"]
-    return names + ["r_stage_no_python", "freeze_hashes", "params_paths", "report_self_contained"]
+    return names + ["r_stage_no_python", "freeze_hashes", "shared_records", "params_paths", "report_self_contained"]
 
 
 def run_checks(run, expect_gpu):

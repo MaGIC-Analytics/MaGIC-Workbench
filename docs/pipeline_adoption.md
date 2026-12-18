@@ -17,6 +17,7 @@ each, and the report. Paths below are relative to the repository root.
 |---|---|
 | A kernels file, `assets/magic_kernels.json`: the tiers with their image versions, kernel names and display names, the assembly image, and the tier of every stage notebook ([schema and rules](../schemas/README.md)) | [`verification/assets/magic_kernels.json`](../verification/assets/magic_kernels.json) |
 | The stage notebooks, in a folder of the pipeline, one `<stage>.qmd` per stage | [`verification/notebooks/01_mock_py.qmd`](../verification/notebooks/01_mock_py.qmd), [`verification/notebooks/02_mock_r.qmd`](../verification/notebooks/02_mock_r.qmd) |
+| Shared files, which every stage reads from beside its notebook (plotting code, a conventions file), given to every stage alias and to `QUARTO_ASSEMBLE` | [`verification/assets/magic_verification.yml`](../verification/assets/magic_verification.yml) |
 | `QUARTO_STAGE` from MaGIC-Modules, included once per stage notebook under an alias, and `QUARTO_ASSEMBLE` once, with the report theme of its module (`modules/magic/quarto/assemble/assets/theme`) | the includes and the wiring in [`verification/main.nf`](../verification/main.nf) |
 | One `withName` `container` line per stage alias, naming the image of its notebook's tier, even where it equals the module's default | `STAGE_PY` and `STAGE_R` in [`verification/conf/modules.config`](../verification/conf/modules.config) |
 | The publish layout below | the `publishDir` settings in the same file |
@@ -29,17 +30,21 @@ include { QUARTO_STAGE as STAGE_PY    } from '../../magic-modules/modules/magic/
 include { QUARTO_STAGE as STAGE_R     } from '../../magic-modules/modules/magic/quarto/stage'
 include { QUARTO_ASSEMBLE             } from '../../magic-modules/modules/magic/quarto/assemble'
 ...
+    def shared_files = [file("${projectDir}/assets/magic_verification.yml", checkIfExists: true)]
+    STAGE_PY(stage_py_input.notebook, stage_py_input.bundles, stage_py_input.primary, shared_files)
+    ...
     def stages = STAGE_PY.out.stage
         .mix(STAGE_R.out.stage)
         .groupTuple(sort: { a, b -> a.name <=> b.name })
-    QUARTO_ASSEMBLE(stages, theme)
+    QUARTO_ASSEMBLE(stages, theme, shared_files)
 ```
 
-A stage alias takes `[meta, <stage>.qmd]`, the bundle folders the notebook reads, and primary
-inputs (an empty list when there are none). It emits `[meta, <stage>.qmd, <stage>.params.yml,
-_freeze/<stage>]`; `QUARTO_ASSEMBLE` takes those tuples grouped by `meta`, with each list sorted
-by file name so that its inputs do not depend on which stage finished first. The R stage of the
-example joins two bundles on the whole `meta` map.
+A stage alias takes `[meta, <stage>.qmd]`, the bundle folders the notebook reads, primary
+inputs and shared files (each an empty list when there are none). It emits `[meta, <stage>.qmd,
+<stage>.params.yml, _freeze/<stage>]`; `QUARTO_ASSEMBLE` takes those tuples grouped by `meta`,
+with each list sorted by file name so that its inputs do not depend on which stage finished
+first, the theme and the shared files, and emits the report, the project files and (when there
+are any) the shared files. The R stage of the example joins two bundles on the whole `meta` map.
 
 **Publish layout.** A stage's task directory and the published output have the same layout, so
 the relative paths in a params file are valid in both:
@@ -47,9 +52,9 @@ the relative paths in a params file are valid in both:
 ```
 <outdir>/
   secondary/<id>.<module_key>/   the bundles, published under the folder name they are emitted with
-  secondary/notebooks/           <stage>.qmd, <stage>.params.yml, _freeze/<stage>/,
+  secondary/notebooks/           <stage>.qmd, <stage>.params.yml, _freeze/<stage>/, the shared files,
                                  _quarto.yml, index.qmd, jupytext.toml, _magic_theme/
-  secondary/report/              index.html and one <stage>.html per stage
+  secondary/report/              index.html and one <stage>.html per stage (HTML pages only)
   pipeline_info/magic_kernels.json
 ```
 
@@ -138,6 +143,23 @@ folder, embeds them, and fails naming the page if any page still refers to somet
 itself; every report page is self-contained. The example's Python stage returns two such tables.
 knitr pages are not affected.
 
+**Shared files.** A file several stages read (plotting functions, a conventions file) is given
+to every stage alias and to `QUARTO_ASSEMBLE` as a shared file. The stage task copies it beside
+the notebook (`secondary/notebooks/<name>`), so the notebook opens it by its bare name in the
+task as in the published tree, and records its md5 in `_freeze/<stage>/magic_shared.md5`. The
+assembly publishes each shared file once in `secondary/notebooks/` (never in the report) and
+refuses a stage whose record names a file it does not have or a file with another md5. A shared
+file's name must start with a letter or digit, hold only letters, digits, `_`, `.` and `-`, and
+may not be a page (`.qmd`, `.ipynb`, `.md`, `.html`), a params file (`*.params.yml`) or
+`jupytext.toml`.
+
+**Interactive output.** htmlwidgets of a knitr notebook (plotly, DT) are frozen with their
+libraries in `_freeze/<stage>/libs/` and embedded in the page by the assembly. Both Quarto
+modules set `execute: plotly-connected: false`, so a Python plotly figure is recorded with
+plotly.js inline; the rebuild script drops the MathJax script tag plotly adds (LaTeX in plotly
+labels then shows as text). A page grows by about 3.8 MB with plotly.js and 0.4 MB with
+DataTables, once per page.
+
 **Python GPU tier.** CuPy needs a writable cache folder when it is imported, and `anndata`
 imports CuPy. `QUARTO_STAGE` sets `HOME` to the task directory; an analysis step that runs
 Python in this tier sets `CUPY_CACHE_DIR="$PWD/.cupy"` before Python starts (see
@@ -155,9 +177,15 @@ Python in this tier sets `CUPY_CACHE_DIR="$PWD/.cupy"` before Python starts (see
   `stage <stage>: <stage>.qmd (md5 ...) is not the source its frozen results were rendered from (hash ...); render the stage again`.
   After a run, `magic-render --assemble` refuses in the same case and lists the
   `magic-render <stage>.qmd` commands to run first.
+- **The shared-file guard.** A shared file changed after the stages were rendered fails the
+  assembly, naming each stage and file: `stage <stage>: the shared file <name> (md5 ...) is not
+  the file the stage was rendered with (md5 ...); render the stage again`. A stage frozen before
+  records were written passes only when the report has no shared files. `magic-render`
+  rewrites a stage's record after rendering it, and `--assemble` names every stage whose record
+  no longer matches the files beside the notebooks.
 - **One analysis per run, for now.** `secondary/notebooks/` and `secondary/report/` hold one
   analysis; a run with two `meta` maps would write two reports to one place.
-- **Parity.** The image versions must agree everywhere (section 4). Run the checker in the
+- **Parity.** The image versions must agree everywhere (section 5). Run the checker in the
   pipeline's CI, from the pipeline root with the profile and test parameters CI uses and a
   checkout of MaGIC-Workbench beside the pipeline:
 
@@ -185,7 +213,37 @@ Python in this tier sets `CUPY_CACHE_DIR="$PWD/.cupy"` before Python starts (see
   save, so a version there would change every shipped notebook at each image release. Exact
   versions live in the kernels file and in what `magic-lab` prints when a session starts.
 
-## 4. Release and deployment
+## 4. The report
+
+`QUARTO_ASSEMBLE` writes a website project whose pages are the stages in name order, with the
+MaGIC theme in light and dark, a table of contents on every page (level 2), code folded under
+each output and one page-level control (Quarto's code tools) that shows the page's whole source
+and opens or closes all code.
+
+- **First page.** Without options `index.html` is an overview: the title, the analysis ID, an
+  editable introduction and a link to every stage by the `title:` of its notebook. With
+  `ext.args` `--landing <stage>` (a stage of the report) `index.html` is a copy of that stage's
+  page, made by the rebuild script after the render, so the report opens on it with no redirect;
+  there is no overview page and no overview entry in the navbar, and `<stage>.html` exists too.
+  `_quarto.yml` then names it (`magic-landing: <stage>`) for later rebuilds.
+- **Site map.** The footer of every page holds, beside the lock-up, a `<details>` element
+  (`data-magic-sitemap`) listing every page by title; the rebuild script marks each page's own
+  entry with `aria-current="page"`.
+- **Page elements.** The theme's `magic-pages.css` and `magic-pages.html` act on class names and
+  `data-magic-*` hooks that a notebook writes, in either language:
+  `.magic-tabs[data-magic-nav=<kind>]` holding `ul.nav.magic-nav` (links with `data-magic-key`)
+  and Bootstrap tab panes is a pill navigation; above `data-magic-dropdown-above` entries
+  (default 6) it becomes a dropdown labelled with the element's `data-magic-nav-label`;
+  `.magic-tabs.magic-subtabs` is a second, smaller navigation for choices inside a pane. Every
+  navigation with `data-magic-nav="contrast"` shows the same contrast, and the contrast chosen
+  is carried to the report's other pages in their links (`?contrast=<key>`; a page opened with
+  it selects that entry when it has one). Figures and tables in a pane that starts hidden get
+  their size when it is shown, plotly figures follow the colour scheme, and a static figure in
+  the dark theme sits in a light panel. `.magic-figure-card`, `.magic-status-<status>`,
+  `.magic-modules-table` with `tr.magic-module-row`, and `.magic-details` are styled for both
+  themes.
+
+## 5. Release and deployment
 
 **Image versions are pinned in three places:** the `container` directives of the modules, the
 `withName` `container` lines of the stage aliases, and `assets/magic_kernels.json`. The parity
@@ -221,7 +279,7 @@ pull nothing.
 The tools and their options are described in the [README](../README.md); bringing them up on a
 cluster in the [cluster runbook](cluster_runbook.md).
 
-## 5. Bringing an existing pipeline over: magic-rnaseq
+## 6. Bringing an existing pipeline over: magic-rnaseq
 
 **This is a plan. Nothing of it is built.** In magic-rnaseq 1.0.0 the differential expression
 steps run in `magic-r-de` 1.0.1 (`TXIMPORT`, `DESEQ2`, `DE_PLOTS`) and `magic-r-enrich` 1.0.1

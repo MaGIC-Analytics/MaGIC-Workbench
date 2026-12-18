@@ -12,7 +12,8 @@
 #   2. one plot line of notebooks/02_mock_r.qmd changed;
 #   3. the same command with -resume: in its trace MOCK_PY_GPU, MOCK_R_ANNDATA and STAGE_PY are
 #      CACHED, STAGE_R and QUARTO_ASSEMBLE COMPLETED; the published notebook is the edited one,
-#      its freeze hash is its md5, and the report page of the stage shows the edit.
+#      its freeze hash is its md5, and the report page of the stage shows the edit (in the
+#      folded code and in the page's source) and not the old line.
 # Exit status 0 when all of that holds.
 set -euo pipefail
 
@@ -73,9 +74,12 @@ nb="$out/secondary/notebooks"
 check published_notebook_is_edited "$(grep -cxF "$after" "$nb/02_mock_r.qmd")" 1
 hash="$(grep -o '"hash": *"[0-9a-f]*"' "$nb/_freeze/02_mock_r/execute-results/html.json" | grep -o '[0-9a-f]\{32\}')"
 check freeze_hash_is_md5 "$hash" "$(md5sum "$nb/02_mock_r.qmd" | cut -d' ' -f1)"
-# (the page's code is highlighted with one element per token: compare its text)
+# (the page's code is highlighted with one element per token: compare its text). The edited
+# line is in the page twice: in the folded code of its cell and in the page's whole source
+# (the code tools); the old line in neither.
 page_text() { sed -e 's/<[^>]*>//g' "$out/secondary/report/02_mock_r.html"; }
-check report_shows_edit "$(page_text | grep -cF "$after")" 1
+check report_shows_edit "$(page_text | grep -cF "$after")" 2
+check report_without_old_line "$(page_text | grep -cF "$before")" 0
 
 if [ "$status" -eq 0 ]; then echo "resume check passed"; else echo "resume check failed"; fi
 exit "$status"

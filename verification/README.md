@@ -13,6 +13,10 @@ synthetic data, in the released images:
    image with no R and no Python, so nothing is computed again.
    `assets/magic_kernels.json` goes unchanged to `pipeline_info/`.
 
+Both notebooks also read `assets/magic_verification.yml`, a file shared by the stages: each
+stage render copies it beside its notebook and records its md5 in its freeze entry, and the
+assembly checks both records against the file it publishes.
+
 It is the self-test of a deployment (images, kernels, the GPU path of a cluster) and the
 reference a pipeline copies its notebook stages from.
 
@@ -92,7 +96,8 @@ the two shipped notebooks).
   secondary/PRJ042.mock_r_anndata/  manifest.json, tables/PRJ042.cluster_summary.tsv,
                                     tables/PRJ042.r_session.tsv
   secondary/notebooks/              01_mock_py.qmd, 01_mock_py.params.yml, 02_mock_r.qmd,
-                                    02_mock_r.params.yml, _freeze/<stage>/, _quarto.yml,
+                                    02_mock_r.params.yml, _freeze/<stage>/ (with
+                                    magic_shared.md5), magic_verification.yml, _quarto.yml,
                                     index.qmd, jupytext.toml,
                                     _magic_theme/ (theme, rebuild_report.sh, vendor/)
   secondary/report/                 index.html, 01_mock_py.html, 02_mock_r.html
@@ -120,7 +125,8 @@ the warning `gpu_not_visible` and the status stays `ok`.
   `nextflow inspect` cannot see an alias's override, so the parity checker reads it from
   `nextflow config -flat` and requires one per stage process.
 - **Inputs of a stage render**: `[meta, notebook]`, the bundles the notebook reads, primary
-  inputs (none here). The R stage's bundles are joined on the whole `meta` map; the stage
+  inputs (none here), shared files (`assets/magic_verification.yml`, also given to the
+  assembly, which publishes it once). The R stage's bundles are joined on the whole `meta` map; the stage
   tuples are grouped by `meta` with their lists sorted by file name before the assembly, so the
   assembly's inputs do not depend on which stage finished first.
 - **Publishing**: off by default; bundles under `secondary/` by their emitted names; stage and
@@ -160,7 +166,8 @@ bash tests/check_resume.sh --work DIR           # -resume after a notebook edit
 
 | Test | What it checks |
 |---|---|
-| `tests/main.nf.test` | one run on the CPU: both bundles valid (`tests/schemas/validate_manifest.py` of MaGIC-Modules, the two module names allowed), module names equal the directory keys, `gpu_not_visible`, the `.h5ad`, the R table equal to the Python stage's counts; the R stage initialised no Python; the notebook project (the notebooks as shipped, freeze `hash` = md5, params paths resolve from `secondary/notebooks/`, display names equal the kernels file's); the report (exactly the three pages, self-contained with CSS data URIs decoded, two figures and folded code per stage page; the Python page's HTML tables with require.js and jQuery embedded and no page naming the CDN; `_magic_theme/` with `rebuild_report.sh` and `vendor/`; the published Python freeze entry as the stage rendered it); no visible `tmp` in any task directory; `pipeline_info/magic_kernels.json` byte-identical to the asset and valid |
+| `tests/main.nf.test` | one run on the CPU: both bundles valid (`tests/schemas/validate_manifest.py` of MaGIC-Modules, the two module names allowed), module names equal the directory keys, `gpu_not_visible`, the `.h5ad`, the R table equal to the Python stage's counts; the R stage initialised no Python; the notebook project (the notebooks as shipped, freeze `hash` = md5, params paths resolve from `secondary/notebooks/`, display names equal the kernels file's); the shared file (published as shipped, recorded with its md5 by both stages, read by both notebooks); the report (exactly the three pages, self-contained with CSS data URIs decoded, two figures and folded code per stage page, the overview listing the stages by title, the site map on every page with the page's own entry marked; the Python page's HTML tables with require.js and jQuery embedded and no page naming the CDN; `_magic_theme/` with `rebuild_report.sh` and `vendor/`; the published Python freeze entry as the stage rendered it); no visible `tmp` in any task directory; `pipeline_info/magic_kernels.json` byte-identical to the asset and valid |
+| `tests/shared_check.nf.test` | the assembly's container sees a changed copy of the shared file (`tests/changed_shared.config`, Docker): the run stops at the assembly, naming both stages (the Jupyter-engine one and the knitr one) and the file |
 | `tests/cli_text_params.nf.test` | values given as command-line text: `--expect_gpu false` is false, `--n_cells 80` the integer 80; `--expect_gpu true` without a GPU stops the Python stage with its message; values of the wrong type stop the run at start-up |
 | `tests/stub.nf.test` | stub run: every process, the published layout, `pipeline_info/` |
 | `tests/check_parity.sh` | `schemas/validate_kernels.py` on the asset; `schemas/check_parity.py` on the asset, the container directives of `modules/` and of the two included modules, `config -flat`, `inspect` and the stage-to-process map; then, in copies of the workflow, a stage alias pointed at the other tier (`P_STAGE`) and a module container at another version (`P_DRIFT`) must fail |

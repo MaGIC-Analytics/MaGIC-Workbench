@@ -12,6 +12,10 @@
  *   3. QUARTO_ASSEMBLE builds the report from the frozen stage results in an image with no
  *                      R and no Python; assets/magic_kernels.json goes to pipeline_info/.
  *
+ * Both stage notebooks read assets/magic_verification.yml, a file shared by the stages: each
+ * stage render gets it beside its notebook and records its md5, and QUARTO_ASSEMBLE publishes
+ * it once in secondary/notebooks/ after checking every stage's record against it.
+ *
  * QUARTO_STAGE and QUARTO_ASSEMBLE come from a checkout of MaGIC-Modules beside this
  * repository (../magic-modules, relative to the magic-workbench checkout); see README.md.
  * A pipeline that renders stage notebooks follows the same wiring.
@@ -93,6 +97,9 @@ workflow {
     def meta = [id: params.analysis_id]
     def notebook_py = file("${projectDir}/notebooks/01_mock_py.qmd", checkIfExists: true)
     def notebook_r = file("${projectDir}/notebooks/02_mock_r.qmd", checkIfExists: true)
+    // Files every stage reads from beside its notebook; given to each stage render and to the
+    // assembly, which publishes them
+    def shared_files = [file("${projectDir}/assets/magic_verification.yml", checkIfExists: true)]
 
     // ---------------------------------------------------------------------------------------
     // 1. Python GPU tier: checkpoint, then the stage notebook rendered in the same image
@@ -105,7 +112,7 @@ workflow {
             bundles: [bundle]
             primary: []
         }
-    STAGE_PY(stage_py_input.notebook, stage_py_input.bundles, stage_py_input.primary)
+    STAGE_PY(stage_py_input.notebook, stage_py_input.bundles, stage_py_input.primary, shared_files)
 
     // ---------------------------------------------------------------------------------------
     // 2. R tier: the checkpoint read with anndataR, then the stage notebook in the same image.
@@ -120,7 +127,7 @@ workflow {
             bundles: [py_bundle, r_bundle]
             primary: []
         }
-    STAGE_R(stage_r_input.notebook, stage_r_input.bundles, stage_r_input.primary)
+    STAGE_R(stage_r_input.notebook, stage_r_input.bundles, stage_r_input.primary, shared_files)
 
     // ---------------------------------------------------------------------------------------
     // 3. The report, from the frozen results of every stage of the analysis. The lists are
@@ -129,7 +136,7 @@ workflow {
     def stages = STAGE_PY.out.stage
         .mix(STAGE_R.out.stage)
         .groupTuple(sort: { a, b -> a.name <=> b.name })
-    QUARTO_ASSEMBLE(stages, theme)
+    QUARTO_ASSEMBLE(stages, theme, shared_files)
 
     // ---------------------------------------------------------------------------------------
     // Software versions of every task, collated into pipeline_info/software_versions.yml

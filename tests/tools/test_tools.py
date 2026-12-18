@@ -747,8 +747,12 @@ class LabTest(SiteTestCase):
 # magic-render: checks, freeze guard, dry run
 # --------------------------------------------------------------------------------------------
 
+SHARED_NAME = "magic_settings.yml"
+
+
 class RenderSetup(SiteTestCase):
-    """A run with two stage notebooks, their freeze entries, the images and a rebuild script."""
+    """A run with two stage notebooks, a shared file, their freeze entries with the record of
+    the shared file, the images and a rebuild script."""
 
     def setUp(self):
         super().setUp()
@@ -756,9 +760,11 @@ class RenderSetup(SiteTestCase):
         self.run_dir = os.path.join(self.data, "run")
         self.notebooks = os.path.join(self.run_dir, "secondary", "notebooks")
         self.write_manifest(MANIFEST, os.path.join(self.run_dir, "pipeline_info", "magic_kernels.json"))
+        write(os.path.join(self.notebooks, SHARED_NAME), '"label": "shared settings"\n')
         for qmd in MANIFEST["notebooks"]:
             write(os.path.join(self.notebooks, qmd), "---\ntitle: %s\n---\n" % qmd)
             self.freeze(qmd)
+            self.record(qmd, [SHARED_NAME])
         write(os.path.join(self.notebooks, "unlisted.qmd"), "---\ntitle: x\n---\n")
         for image, version in mw.manifest_images(MANIFEST):
             write(self.site.image_path(image, version), "image\n")
@@ -770,6 +776,24 @@ class RenderSetup(SiteTestCase):
             digest = hashlib.md5(handle.read()).hexdigest()
         write(os.path.join(self.notebooks, "_freeze", qmd[:-4], "execute-results", "html.json"),
               json.dumps({"hash": digest}))
+
+    def record_file(self, qmd):
+        return os.path.join(self.notebooks, "_freeze", qmd[:-4], "magic_shared.md5")
+
+    def record(self, qmd, names):
+        """The record a stage render writes: md5sum lines of the shared files, sorted by name."""
+        lines = []
+        for name in sorted(names):
+            with open(os.path.join(self.notebooks, name), "rb") as handle:
+                lines.append("%s  %s\n" % (hashlib.md5(handle.read()).hexdigest(), name))
+        write(self.record_file(qmd), "".join(lines))
+
+    def read_record_file(self, qmd):
+        with open(self.record_file(qmd)) as handle:
+            return handle.read()
+
+    def change_shared(self, text='"label": "other settings"\n'):
+        write(os.path.join(self.notebooks, SHARED_NAME), text)
 
     def render(self, *args, nvidia="ok", env=None):
         environ = {"PATH": os.path.join(STANDINS, "nvidia-smi-" + nvidia) + ":" + SYSTEM_PATH,
@@ -805,7 +829,7 @@ class RenderTest(RenderSetup):
         self.assertTrue(home.startswith(os.path.join(self.notebooks, ".magic-render-")), home)
         self.assertIn("APPTAINERENV_TMPDIR=%s/.tmp" % home, lines)
         self.assertEqual(sorted(n for n in os.listdir(self.notebooks)),
-                         ["01_mock_py.qmd", "02_mock_r.qmd", "_freeze", "_magic_theme", "unlisted.qmd"])
+                         ["01_mock_py.qmd", "02_mock_r.qmd", "_freeze", "_magic_theme", SHARED_NAME, "unlisted.qmd"])
 
     def test_nv_conditions(self):
         stage = os.path.join(self.notebooks, "01_mock_py.qmd")
@@ -850,6 +874,51 @@ class RenderTest(RenderSetup):
         self.assertIn("render these stages first", result.stderr)
         self.assertIn("01_mock_py.qmd", result.stderr)
         self.assertNotIn("quarto", result.stdout)
+
+    def test_assemble_refuses_changed_shared_file(self):
+        self.change_shared()
+        result = self.render("--assemble", os.path.join(self.notebooks, "02_mock_r.qmd"))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("render these stages first", result.stderr)
+        # the stage being rendered gets a new record; the other one is named with the file
+        stale = [l for l in result.stderr.splitlines() if l.strip().startswith("magic-render ")]
+        self.assertEqual(len(stale), 1, result.stderr)
+        self.assertIn("01_mock_py.qmd", stale[0])
+        self.assertIn("the shared file %s changed since its last render" % SHARED_NAME, stale[0])
+        self.assertNotIn("quarto", result.stdout)
+
+    def test_stale_stages_names_each_stage_and_reason(self):
+        self.change_shared()
+        with open(os.path.join(self.notebooks, "01_mock_py.qmd"), "a") as handle:
+            handle.write("\nedited\n")
+        os.unlink(self.record_file("02_mock_r.qmd"))
+        tool = load_tool("magic-render")
+        run = tool.Run(os.path.join(self.notebooks, "02_mock_r.qmd"))
+        stale = tool.stale_stages(run, mw.load_manifest(run.manifest))
+        self.assertEqual([(q, why.split(" (")[0]) for q, why in stale],
+                         [("01_mock_py.qmd", "edited since its last render"),
+                          ("01_mock_py.qmd", "the shared file %s changed since its last render" % SHARED_NAME),
+                          ("02_mock_r.qmd", "no record of the shared files it was rendered with")])
+
+    def test_stage_without_record_passes_without_shared_files(self):
+        os.unlink(os.path.join(self.notebooks, SHARED_NAME))
+        for qmd in MANIFEST["notebooks"]:
+            os.unlink(self.record_file(qmd))
+        result = self.render("--assemble", os.path.join(self.notebooks, "02_mock_r.qmd"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_missing_shared_file_refused_before_the_render(self):
+        os.unlink(os.path.join(self.notebooks, SHARED_NAME))
+        result = self.render(os.path.join(self.notebooks, "02_mock_r.qmd"))
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("rendered with the shared file(s) %s, missing from" % SHARED_NAME, result.stderr)
+        self.assertNotIn("quarto", result.stdout)
+
+    def test_invalid_record_refused(self):
+        write(self.record_file("01_mock_py.qmd"), "not a record\n")
+        result = self.render("--assemble", os.path.join(self.notebooks, "02_mock_r.qmd"))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("is not a record of shared files", result.stderr)
 
     def test_missing_image(self):
         os.unlink(self.site.image_path("magic-r-sc-base", "1.0.0"))
@@ -904,6 +973,44 @@ class RenderRunTest(RenderSetup):
         self.assertIn("%s was not changed" % self.report, result.stderr)
         with open(os.path.join(self.report, "02_mock_r.html")) as handle:
             self.assertEqual(handle.read(), "previous page\n")
+
+    def test_render_rewrites_the_record(self):
+        self.change_shared()
+        before = self.read_record_file("01_mock_py.qmd")
+        result = self.run_render(os.path.join(self.notebooks, "02_mock_r.qmd"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("record of 1 shared file(s)", result.stdout)
+        with open(os.path.join(self.notebooks, SHARED_NAME), "rb") as handle:
+            self.assertEqual(self.read_record_file("02_mock_r.qmd"),
+                             "%s  %s\n" % (hashlib.md5(handle.read()).hexdigest(), SHARED_NAME))
+        self.assertEqual(self.read_record_file("01_mock_py.qmd"), before)
+
+    def test_render_of_a_stage_without_record(self):
+        # a freeze made before records: the new record names the shared files of the run
+        os.unlink(self.record_file("02_mock_r.qmd"))
+        result = self.run_render(os.path.join(self.notebooks, "02_mock_r.qmd"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read_record_file("02_mock_r.qmd"), self.read_record_file("01_mock_py.qmd"))
+
+    def test_render_without_shared_files_writes_an_empty_record(self):
+        os.unlink(os.path.join(self.notebooks, SHARED_NAME))
+        for qmd in MANIFEST["notebooks"]:
+            os.unlink(self.record_file(qmd))
+        result = self.run_render(os.path.join(self.notebooks, "02_mock_r.qmd"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read_record_file("02_mock_r.qmd"), "")
+
+    def test_changed_shared_file_then_every_stage_rendered(self):
+        self.change_shared()
+        result = self.run_render("--assemble", os.path.join(self.notebooks, "02_mock_r.qmd"))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("01_mock_py.qmd", result.stderr)
+        self.assertIn("the shared file %s changed" % SHARED_NAME, result.stderr)
+        self.assertFalse(os.path.exists(self.report))
+        self.assertEqual(self.run_render(os.path.join(self.notebooks, "01_mock_py.qmd")).returncode, 0)
+        result = self.run_render("--assemble", os.path.join(self.notebooks, "02_mock_r.qmd"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("report rebuilt", result.stdout)
 
     def test_single_render_does_not_run_rebuild(self):
         result = self.run_render(os.path.join(self.notebooks, "02_mock_r.qmd"))

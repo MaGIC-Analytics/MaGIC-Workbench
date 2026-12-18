@@ -152,20 +152,31 @@ the kernel's three conditions). The render executes the notebook and refreshes
 and the XDG folders point into that session folder (`secondary/notebooks/.magic-render-…`,
 removed at the end); a writable `HOME` is also where CuPy keeps its kernel cache.
 
+Shared files are the files beside the notebooks that the stages read (plotting code, a
+conventions file). Each stage's freeze holds the record of those it was rendered with,
+`_freeze/<stage>/magic_shared.md5` (one `md5sum` line per file, sorted by name), and the shared
+files of a run are the files these records name. After the render the tool writes the stage's
+record again from the files now beside the notebook: those its old record names or, for a
+stage frozen before records were written, the shared files of the run. When a file the record
+names is missing, the tool refuses before rendering (exit 2) and names the file.
+
 `--assemble` then rebuilds the report with the run's own rebuild script,
 `secondary/notebooks/_magic_theme/rebuild_report.sh`, which the pipeline's report step
 publishes with the report theme (the same file the pipeline ran):
 
-- Every stage's `.qmd` must match its freeze (`md5` equal to the freeze `hash`); this is checked
-  before anything runs and again after the single-file render. Otherwise the stages to render
-  first are named and nothing is rebuilt. A run without the script is refused, naming the
-  missing file.
+- Every stage's `.qmd` must match its freeze (`md5` equal to the freeze `hash`), and every file
+  its record names must be beside the notebooks with the recorded md5 (a stage without a record
+  passes only when the run has no shared files); this is checked before anything runs and again
+  after the single-file render. Otherwise the stages to render first are named, once per reason
+  (a changed shared file once per stage and file), and nothing is rebuilt. A run without the
+  script is refused, naming the missing file.
 - The script runs as `bash _magic_theme/rebuild_report.sh` from the notebooks folder in the
   assembly image, with `HOME`, `TMPDIR` and the XDG folders in the hidden session folder. It
   rewrites the CDN script tags that HTML cell outputs leave in freeze entries to the vendored
   copies in `_magic_theme/vendor/` (the freeze `hash` is untouched), renders the whole project
-  with frozen results only, leaves HTML pages only in `secondary/report/`, and checks every
-  page for self-containment. Its messages (`rebuild_report: …`) are shown as they come, and its
+  with frozen results only, leaves HTML pages only in `secondary/report/` (with the site map's
+  current page marked, and the landing stage's page as `index.html` when the project names
+  one), and checks every page for self-containment. Its messages (`rebuild_report: …`) are shown as they come, and its
   failure is the tool's failure.
 - A later single-file render of a Python stage brings the CDN tags back into that stage's
   freeze until the next `--assemble`; neither state counts as stale.
@@ -206,8 +217,8 @@ bash tests/host_env/test_install.sh [--quarto-tarball FILE]
 
 [`verification/`](verification/README.md) is a three-step Nextflow workflow on synthetic data:
 a Python GPU-tier step writes an AnnData checkpoint, an R-tier step reads it natively with
-`anndataR`, each step's stage notebook is rendered in its own tier image, and an image with no
-R and no Python assembles the report. It includes `quarto/stage` and `quarto/assemble` from a
+`anndataR`, each step's stage notebook is rendered in its own tier image with a shared settings
+file beside it, and an image with no R and no Python assembles the report. It includes `quarto/stage` and `quarto/assemble` from a
 checkout of MaGIC-Modules beside this repository (`../magic-modules`). It is the self-test of a
 deployment and the reference for a pipeline's notebook stages.
 
@@ -218,8 +229,9 @@ nextflow run main.nf -profile docker,gpu --expect_gpu true --outdir results   # 
 nextflow run main.nf -profile apptainer -c <site config> --outdir <run folder> # cluster
 ```
 
-Its tests (nf-test, `nextflow lint`, the container parity check with two mutations, a stub run
-under a time limit, `-resume` after a notebook edit) are described in its README.
+Its tests (nf-test, among them a run whose assembly sees a changed shared file, `nextflow lint`,
+the container parity check with two mutations, a stub run under a time limit, `-resume` after a
+notebook edit) are described in its README.
 
 The whole loop on one workstation, with host Apptainer, Docker holding the three images, a GPU
 when there is one, and network access for the host environment the first time:

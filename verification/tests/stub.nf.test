@@ -28,8 +28,8 @@ nextflow_pipeline {
                 { assert ran == ['MOCK_PY_GPU', 'MOCK_R_ANNDATA', 'QUARTO_ASSEMBLE', 'STAGE_PY', 'STAGE_R'] },
                 { assert out.list().sort() == ['pipeline_info', 'secondary'] },
                 { assert new File(out, 'secondary').list().sort() == ['PRJ042.mock_py_gpu', 'PRJ042.mock_r_anndata', 'notebooks', 'report'] },
-                { assert ['01_mock_py.qmd', '01_mock_py.params.yml', '02_mock_r.qmd', '02_mock_r.params.yml', '_quarto.yml', 'index.qmd', 'jupytext.toml']
-                             .every { f -> new File(nb, f).isFile() } },
+                { assert ['01_mock_py.qmd', '01_mock_py.params.yml', '02_mock_r.qmd', '02_mock_r.params.yml', '_quarto.yml', 'index.qmd', 'jupytext.toml',
+                          'magic_verification.yml'].every { f -> new File(nb, f).isFile() } },
                 { assert new File(nb, '_freeze').list().sort() == ['01_mock_py', '02_mock_r'] },
                 { assert new File(out, 'secondary/report/index.html').isFile() },
                 { assert new File(out, 'pipeline_info/magic_kernels.json').bytes == new File("${baseDir}/assets/magic_kernels.json").bytes },

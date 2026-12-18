@@ -89,6 +89,7 @@ nextflow_pipeline {
             def pyBundle = new File(secondary, 'PRJ042.mock_py_gpu')
             def rBundle = new File(secondary, 'PRJ042.mock_r_anndata')
             def kernelsAsset = new File("${baseDir}/assets/magic_kernels.json")
+            def sharedAsset = new File("${baseDir}/assets/magic_verification.yml")
             def kernels = json(kernelsAsset)
 
             assert workflow.success
@@ -144,8 +145,12 @@ nextflow_pipeline {
             assertAll(
                 { assert nb.list().findAll { n -> !n.startsWith('.') }.sort() ==
                          ['01_mock_py.params.yml', '01_mock_py.qmd', '02_mock_r.params.yml', '02_mock_r.qmd', '_freeze', '_magic_theme',
-                          '_quarto.yml', 'index.qmd', 'jupytext.toml'] },
+                          '_quarto.yml', 'index.qmd', 'jupytext.toml', 'magic_verification.yml'] },
                 { assert new File(nb, '_freeze').list().sort() == STAGES },
+                // the shared file: published once by the assembly, as shipped; each stage, the
+                // Jupyter-engine one as the knitr one, recorded the md5 of the file it read
+                { assert new File(nb, 'magic_verification.yml').bytes == sharedAsset.bytes },
+                { assert STAGES.every { s -> new File(nb, "_freeze/${s}/magic_shared.md5").text == "${md5(sharedAsset)}  magic_verification.yml\n".toString() } },
                 // the notebooks are published exactly as shipped
                 { assert STAGES.every { s -> published[s].qmd.text == new File("${baseDir}/notebooks/${s}.qmd").text } },
                 // every freeze entry belongs to exactly the published source
@@ -177,6 +182,11 @@ nextflow_pipeline {
             def shown = [pyText.contains('gpu_not_visible'), pyText.contains('cupy_kernel'),
                          stripData(pages['02_mock_r']).contains('Python initialised: FALSE'),
                          pages['index'].contains('data-magic-analysis-id="PRJ042"')]
+            // both notebooks read the shared file
+            def sharedRead = STAGES.collect { s -> stripData(pages[s]).contains('Shared settings: verification settings') }
+            // the overview page lists the stages by title; every page has the site map
+            def overview = (stripData(pages['index']) =~ /<a href="\.\/([^"]+)\.html" data-magic-stage="[^"]+">([^<]*)<\/a>/).collect { m -> [m[1], m[2]] }
+            def sitemaps = pages.collectEntries { p, h -> [p, (stripData(h) =~ /data-magic-sitemap-page="([^"]+)"( aria-current="page")?/).collect { m -> [m[1], m[2] != null] }] }
             // The Python page returns pandas tables as cell values (HTML). Quarto records
             // require.js and jQuery from a CDN for them; the assembly embeds the copies shipped
             // with the theme instead, so both libraries are in the page and the CDN in none.
@@ -199,6 +209,9 @@ nextflow_pipeline {
                 // the Python page shows the GPU diagnostics, the R page that no Python was started,
                 // the index the analysis ID
                 { assert shown == [true, true, true, true] },
+                { assert sharedRead == [true, true] },
+                { assert overview == [['01_mock_py', 'Python GPU stage'], ['02_mock_r', 'R stage']] },
+                { assert sitemaps.every { p, entries -> entries == (['index'] + STAGES).collect { q -> [q, q == p] } } },
                 { assert pyTables >= 2 },
                 { assert libraries == [true, true] },
                 { assert cdnPages == [] },

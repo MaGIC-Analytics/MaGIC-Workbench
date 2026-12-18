@@ -1,0 +1,34 @@
+// The assembly checks every stage's record of the shared files, the Jupyter-engine stage as the
+// knitr one: here the shared file the assembly receives differs from the one both stages were
+// rendered with (changed_shared.config), so the run must stop naming both stages and the file.
+nextflow_pipeline {
+
+    name "Verification workflow - a changed shared file stops the assembly"
+    script "../main.nf"
+    config "./changed_shared.config"
+    tag "pipeline"
+    tag "shared_check"
+
+    test("changed shared file") {
+
+        when {
+            params {
+                outdir = "$outputDir"
+            }
+        }
+
+        then {
+            def text = (workflow.stdout + workflow.stderr + [workflow.errorReport ?: '']).join('\n')
+            def ran = workflow.trace.succeeded().collect { t -> t.name.tokenize(' ')[0] }.sort()
+            assertAll(
+                { assert workflow.failed },
+                // both stages rendered and recorded the shipped file
+                { assert ran == ['MOCK_PY_GPU', 'MOCK_R_ANNDATA', 'STAGE_PY', 'STAGE_R'] },
+                { assert ['01_mock_py', '02_mock_r'].every { s ->
+                    text.contains("QUARTO_ASSEMBLE input error: stage ${s}: the shared file magic_verification.yml (md5 ".toString()) } },
+                { assert text.contains('is not the file the stage was rendered with') },
+                { assert !new File("${outputDir}/secondary/report").exists() }
+            )
+        }
+    }
+}

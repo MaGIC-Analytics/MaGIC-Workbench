@@ -510,14 +510,14 @@ the table `cuda_visible_devices` set to one index, `cupy_device_count 1`, `torch
 
 Login node, **read-only** on the run folder. `check_run.py` judges the run (standard-library
 Python, no container): layout, both manifests, the GPU record, the R stage's record that no
-Python was present, freeze hashes, the params files' paths, self-contained report pages, and the
-kernels file against the workflow's own. Its output is saved beside the run for block 14.
+Python was present, freeze hashes, each stage's record of the shared file, the params files'
+paths, self-contained report pages, and the kernels file against the workflow's own. Its output is saved beside the run for block 14.
 
 ```bash
 python3 "$MAGIC_WORKBENCH/tests/end_to_end/check_run.py" "$RUN_DIR" --expect-gpu | tee "$LAUNCH_DIR/check_run.txt"
 ```
 
-**Expect:** 18 `PASS` lines and `all 18 checks passed`.
+**Expect:** 19 `PASS` lines and `all 19 checks passed`.
 
 **If not:** each `FAIL <code>: <detail>` line says what is wrong; paste the whole output back
 (block 16). A `FAIL gpu_cupy_one_device` with `4` (or the number of GPUs of the node) together
@@ -568,7 +568,7 @@ python3 "$MAGIC_WORKBENCH/tests/end_to_end/check_run.py" "$RUN_DIR" --expect-gpu
 ```
 
 **Expect:** five processes shown as `cached`, no job submitted, five trace lines `CACHED <process>`,
-and `all 18 checks passed`.
+and `all 19 checks passed`.
 
 **If not:** a task that runs again: something in its inputs, script or container changed between
 the runs (a different checkout, a changed site configuration); report which task.
@@ -669,11 +669,11 @@ python3 "$MAGIC_WORKBENCH/tests/end_to_end/check_run.py" "$RUN_DIR" --expect-gpu
 ```
 
 **Expect:** `render 01_mock_py.qmd in ghcr.io/magic-analytics/magic-py-gpu-base:1.0.0 with --nv`
-and Quarto's output, `freeze of 01_mock_py updated`, the rebuild's lines
+and Quarto's output, `freeze of 01_mock_py updated (record of 1 shared file(s))`, the rebuild's lines
 (`rebuild_report: stage 01_mock_py: CDN script tags rewritten to _magic_theme/vendor/`,
 `rebuild_report: 3 page(s) written to ../report, each self-contained`) and `report rebuilt: ...`;
-the `diff` shows only the `01_mock_py.html` line changed (its figure); `grep` counts `1` (the
-edited code line, folded in the page); `all 18 checks passed`. On a workstation this step took
+the `diff` shows only the `01_mock_py.html` line changed (its figure); `grep` counts `2` (the
+edited code line, folded in the page and in the page's source); `all 19 checks passed`. On a workstation this step took
 about 30 s. In the browser, `secondary/report/01_mock_py.html` (open it with the
 browser through the session URL, or after block 14 on your own computer) shows the bigger
 points.

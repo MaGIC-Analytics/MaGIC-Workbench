@@ -15,16 +15,26 @@ the same three conditions (the tier uses a GPU, CUDA_VISIBLE_DEVICES is not NoDe
 `nvidia-smi -L` succeeds). HOME, TMPDIR and the XDG folders point into a hidden session folder
 inside the notebooks folder, which Quarto's project walk skips and which is removed at the end.
 
+Shared files are the files beside the notebooks that the stages read (plotting code, a
+conventions file). Each stage's freeze holds the record of the shared files it was rendered
+with, _freeze/<stage>/magic_shared.md5 (md5sum lines, sorted by name). The shared files of the
+run are the files these records name. After the render the tool writes the stage's record
+again from the files now beside the notebook: the files its old record names, or, for a stage
+without a record, the shared files of the run. A file the old record names that is missing is
+refused before anything runs.
+
   --assemble        then rebuild the report with the run's own rebuild script,
                     secondary/notebooks/_magic_theme/rebuild_report.sh (published with the
                     report theme): every stage's freeze must match its notebook (md5 of
-                    <stage>.qmd equals the freeze "hash", checked before anything runs and
-                    again after the render), then the script runs from the notebooks folder
-                    in the assembly image (no execution engine; frozen results only). It
-                    renders the whole project into secondary/report/ and checks that every
-                    page is self-contained; its messages are passed through, and its failure
-                    is this tool's failure. A stage whose freeze does not match is named and
-                    nothing is rebuilt.
+                    <stage>.qmd equals the freeze "hash") and its shared files (each file of
+                    its record is beside the notebooks with the recorded md5; a stage without
+                    a record passes only when the run has no shared files), checked before
+                    anything runs and again after the render; then the script runs from the
+                    notebooks folder in the assembly image (no execution engine; frozen
+                    results only). It renders the whole project into secondary/report/ and
+                    checks that every page is self-contained; its messages are passed
+                    through, and its failure is this tool's failure. A stale stage is named,
+                    once per reason (a changed shared file per file), and nothing is rebuilt.
   --network MODE    network of the assembly container: none (Apptainer's --net --network none,
                     loopback only), host (the machine's network), or auto (default): none when
                     Apptainer allows it for this user, else host. The rebuild fetches nothing
@@ -35,13 +45,14 @@ MAGIC_RENDER_DRY_RUN=1 prints each apptainer command (APPTAINERENV_ variables fi
 argument per line) instead of running it.
 
 Exit status: 0 done; 1 a render or the rebuild failed, or a stage's freeze is stale;
-2 usage error, invalid manifest or site file, unlisted notebook, missing image, or a run
-without the rebuild script.
+2 usage error, invalid manifest or site file, unlisted notebook, missing image, a missing
+shared file of the stage, or a run without the rebuild script.
 """
 
 import argparse
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -55,6 +66,8 @@ import magic_workbench as mw  # noqa: E402
 PROG = "magic-render"
 SESSION_PREFIX = ".magic-render-"
 REBUILD_SCRIPT = os.path.join("_magic_theme", "rebuild_report.sh")
+SHARED_RECORD = "magic_shared.md5"
+RECORD_LINE = re.compile(r"([0-9a-f]{32})  ([A-Za-z0-9][A-Za-z0-9_.-]{0,199})\Z")
 
 
 def say(message=""):
@@ -110,15 +123,91 @@ def freeze_problem(notebooks, qmd):
     return None
 
 
+def record_path(notebooks, qmd):
+    return os.path.join(notebooks, "_freeze", stage_name(qmd), SHARED_RECORD)
+
+
+def read_record(notebooks, qmd):
+    """{name: md5} of the stage's record of shared files; None when it has none."""
+    path = record_path(notebooks, qmd)
+    if not os.path.isfile(path):
+        return None
+    record = {}
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        for line in handle.read().splitlines():
+            match = RECORD_LINE.match(line)
+            if not match:
+                raise mw.WorkbenchError("%s is not a record of shared files (line %r); render the stage again"
+                                        % (os.path.relpath(path, notebooks), line[:80]))
+            record[match.group(2)] = match.group(1)
+    return record
+
+
+def listed_stages(run, document):
+    return [qmd for qmd in sorted(document["notebooks"]) if os.path.isfile(os.path.join(run.notebooks, qmd))]
+
+
+def run_shared_files(run, document, skip=()):
+    """The shared files of the run: every name the stages' records hold."""
+    names = set()
+    for qmd in listed_stages(run, document):
+        if qmd not in skip:
+            names.update(read_record(run.notebooks, qmd) or {})
+    return names
+
+
+def shared_problems(run, qmd, shared):
+    """Why the stage's freeze does not match the shared files beside the notebooks, one entry
+    per file; [] when it matches."""
+    record = read_record(run.notebooks, qmd)
+    if record is None:
+        if shared:
+            return ["no record of the shared files it was rendered with (_freeze/%s/%s), and this run has "
+                    "shared files (%s)" % (stage_name(qmd), SHARED_RECORD, ", ".join(sorted(shared)))]
+        return []
+    problems = []
+    for name in sorted(record):
+        path = os.path.join(run.notebooks, name)
+        if not os.path.isfile(path):
+            problems.append("rendered with the shared file %s, which is missing from %s" % (name, run.notebooks))
+        else:
+            actual = mw.md5_file(path)
+            if actual != record[name]:
+                problems.append("the shared file %s changed since its last render (md5 %s, recorded %s)"
+                                % (name, actual, record[name]))
+    return problems
+
+
 def stale_stages(run, document, skip=()):
+    """[(qmd, reason)] for every listed stage whose freeze does not match its notebook or the
+    shared files; a stage may appear once per reason."""
     stale = []
-    for qmd in sorted(document["notebooks"]):
-        if qmd in skip or not os.path.isfile(os.path.join(run.notebooks, qmd)):
+    shared = run_shared_files(run, document)
+    for qmd in listed_stages(run, document):
+        if qmd in skip:
             continue
         problem = freeze_problem(run.notebooks, qmd)
         if problem:
             stale.append((qmd, problem))
+        stale.extend((qmd, why) for why in shared_problems(run, qmd, shared))
     return stale
+
+
+def record_names(run, document, qmd):
+    """The shared files whose record the render of qmd writes: those of its old record, or the
+    run's shared files when it has none."""
+    record = read_record(run.notebooks, qmd)
+    if record is not None:
+        return sorted(record)
+    return sorted(run_shared_files(run, document, skip={qmd}))
+
+
+def write_record(run, qmd, names):
+    lines = "".join("%s  %s\n" % (mw.md5_file(os.path.join(run.notebooks, name)), name) for name in sorted(names))
+    path = record_path(run.notebooks, qmd)
+    with open(path + ".tmp", "w") as handle:
+        handle.write(lines)
+    os.replace(path + ".tmp", path)
 
 
 def visible_entries(folder):
@@ -231,6 +320,14 @@ def render(args):
     if shutil.which("apptainer") is None and not dry_run():
         raise mw.WorkbenchError("apptainer is not on PATH", 2)
 
+    # The shared files the stage's new record will name must all be there before it renders.
+    shared_names = record_names(run, document, run.stage_file)
+    missing = [n for n in shared_names if not os.path.isfile(os.path.join(run.notebooks, n))]
+    if missing:
+        raise mw.WorkbenchError(
+            "%s was rendered with the shared file(s) %s, missing from %s; restore them (they are published "
+            "with the report) before rendering the stage" % (run.stage_file, ", ".join(missing), run.notebooks), 2)
+
     if args.assemble:
         if not os.path.isfile(os.path.join(run.notebooks, REBUILD_SCRIPT)):
             raise mw.WorkbenchError(
@@ -260,11 +357,13 @@ def render(args):
             if problem:
                 raise mw.WorkbenchError("after the render the freeze of %s is still stale: %s"
                                         % (run.stage_file, problem))
-            say("freeze of %s updated" % stage_name(run.stage_file))
+            write_record(run, run.stage_file, shared_names)
+            say("freeze of %s updated (record of %d shared file(s))" % (stage_name(run.stage_file), len(shared_names)))
         if args.assemble:
             stale = [] if dry_run() else stale_stages(run, document)
             if stale:
-                raise mw.WorkbenchError("the report was not rebuilt; stale: %s" % ", ".join(q for q, _ in stale))
+                raise mw.WorkbenchError("the report was not rebuilt; stale:\n%s"
+                                        % "\n".join("  %s: %s" % (q, why) for q, why in stale))
             # The run's own rebuild script renders the project, cleans the report folder and
             # checks every page for self-containment; it relies on the freeze check above.
             before_report = report_state(run.report)
@@ -284,8 +383,8 @@ def render(args):
             if not dry_run():
                 stale = stale_stages(run, document)
                 if stale:
-                    raise mw.WorkbenchError("after the rebuild the freeze of %s does not match its notebook"
-                                            % ", ".join(q for q, _ in stale))
+                    raise mw.WorkbenchError("after the rebuild these stages do not match their notebooks or the "
+                                            "shared files:\n%s" % "\n".join("  %s: %s" % (q, why) for q, why in stale))
                 say("report rebuilt: %s" % run.report)
     finally:
         shutil.rmtree(session, ignore_errors=True)

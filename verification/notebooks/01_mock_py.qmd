@@ -11,7 +11,7 @@ jupyter:
     name: magic-py-gpu-base
 ---
 
-This stage reads its parameters file, finds the AnnData checkpoint of its bundle through the bundle manifest, loads it into memory and draws every figure from the loaded data. The GPU diagnostics are what the analysis task saw when it wrote the checkpoint.
+This stage reads its parameters file and the settings file shared by the stages, finds the AnnData checkpoint of its bundle through the bundle manifest, loads it into memory and draws every figure from the loaded data. The GPU diagnostics are what the analysis task saw when it wrote the checkpoint.
 
 ```{python}
 #| label: load
@@ -26,12 +26,15 @@ import yaml
 
 with open("01_mock_py.params.yml") as fh:
     p = yaml.safe_load(fh)
+with open("magic_verification.yml") as fh:
+    settings = yaml.safe_load(fh)
 bundle = Path(p["bundles"]["mock_py_gpu"])
 manifest = json.loads((bundle / "manifest.json").read_text())
 artifacts = {a["kind"]: bundle / a["path"] for a in manifest["artifacts"]}
 adata = ad.read_h5ad(artifacts["checkpoint"])
 min_counts = p["min_counts"]
 print(f"{p['analysis_id']}: {adata.n_obs} cells x {adata.n_vars} genes")
+print("Shared settings:", settings["label"])
 ```
 
 ## GPU diagnostics

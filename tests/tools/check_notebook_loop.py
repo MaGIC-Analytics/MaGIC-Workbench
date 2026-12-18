@@ -25,8 +25,9 @@ WORK is emptied first and must lie below one of the site's bind roots. Steps:
      byte-identical; then edit one plot line, run the cell, save, and check that only that
      line changed;
   4. stop the session; magic-render the Python stage and magic-render --assemble the R stage;
-     each report page shows the edited code and a new figure, every freeze hash matches, the
-     report holds HTML pages only and the notebooks folder no new visible entry;
+     each report page shows the edited code and a new figure, every freeze hash matches, each
+     stage has its (empty: the run has no shared file) record of shared files, the report holds
+     HTML pages only and the notebooks folder no new visible entry;
   5. stale guard: an edit saved without magic-render makes magic-render --assemble on the other
      stage name the edited stage, exit 1, and leave the report untouched;
   6. self-containment guard: a remote image in a notebook's text makes magic-render --assemble
@@ -398,6 +399,9 @@ def check_self_contained(ctx, label):
     for qmd in STAGES:
         report("%s_%s_freeze_hash_matches" % (label, qmd),
                freeze_hash(ctx.notebooks, qmd) == md5(os.path.join(ctx.notebooks, qmd)))
+        # magic-render writes the stage's record of shared files; this run has none, so it is empty
+        record = os.path.join(ctx.notebooks, "_freeze", qmd[:-4], "magic_shared.md5")
+        report("%s_%s_shared_record_written" % (label, qmd), os.path.isfile(record) and os.path.getsize(record) == 0)
 
 
 def check_report(ctx, before_images):

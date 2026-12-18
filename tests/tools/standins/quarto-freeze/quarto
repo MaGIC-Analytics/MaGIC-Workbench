@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Stand-in for `quarto render <stage>.qmd [options]` in the magic-render tests: writes
 # _freeze/<stage>/execute-results/html.json with the md5 of <stage>.qmd as its hash, as a
-# single-file render with execute: freeze: true does, and nothing else. Any other use fails.
+# single-file render with execute: freeze: true does, and nothing else. Like that render it
+# leaves the other files of _freeze/<stage>/ in place, among them the record of shared files
+# (magic_shared.md5), which magic-render writes after the render. Any other use fails.
 set -euo pipefail
 [ "${1:-}" = render ] && [ -n "${2:-}" ] || { echo "quarto stand-in: unsupported: $*" >&2; exit 1; }
 qmd="$2"

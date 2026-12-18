@@ -132,6 +132,8 @@ def build_run(root, gpu=True):
     write(os.path.join(notebooks, "index.qmd"), "---\ntitle: Overview\n---\n")
     write(os.path.join(notebooks, "jupytext.toml"), 'notebook_metadata_filter = "-all,kernelspec"\n')
     write(os.path.join(notebooks, "_magic_theme", "rebuild_report.sh"), "#!/usr/bin/env bash\n")
+    shutil.copyfile(os.path.join(REPO, "verification", "assets", "magic_verification.yml"),
+                    os.path.join(notebooks, "magic_verification.yml"))
     params = {
         "01_mock_py": '"stage": "01_mock_py"\n"analysis_id": "PRJ042"\n"bundles":\n  "mock_py_gpu": "../PRJ042.mock_py_gpu"\n'
                       '"primary": []\n"min_counts": 20\n',
@@ -146,6 +148,8 @@ def build_run(root, gpu=True):
               json.dumps({"hash": md5(qmd), "result": {"engine": "jupyter", "markdown": "", "supporting": [],
                                                        "filters": [], "includes": {}}}))
         write(os.path.join(notebooks, "_freeze", stage, "figure-html", "fig-1.png"), PNG)
+        write(os.path.join(notebooks, "_freeze", stage, "magic_shared.md5"),
+              "%s  magic_verification.yml\n" % md5(os.path.join(notebooks, "magic_verification.yml")))
     # what a later magic-render leaves in the project: hidden folders and _freeze/site_libs
     write(os.path.join(notebooks, "_freeze", "site_libs", "clipboard", "clipboard.min.js"), "/* */\n")
     write(os.path.join(notebooks, ".quarto", "idx", "index.qmd.json"), "{}")
@@ -198,7 +202,7 @@ class CheckRunTest(unittest.TestCase):
         build_run(self.run_dir, gpu=True)
         failed, details = self.check("--expect-gpu")
         self.assertEqual(failed, [], details)
-        self.assertEqual(len(details), 18)
+        self.assertEqual(len(details), 19)
 
     def test_cpu_run_passes_without_expect_gpu(self):
         build_run(self.run_dir, gpu=False)
@@ -219,8 +223,8 @@ class CheckRunTest(unittest.TestCase):
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         lines = result.stdout.splitlines()
-        self.assertEqual(sum(1 for line in lines if re.match(r"PASS [a-z_]+: ", line)), 18)
-        self.assertEqual(lines[-1], "all 18 checks passed")
+        self.assertEqual(sum(1 for line in lines if re.match(r"PASS [a-z_]+: ", line)), 19)
+        self.assertEqual(lines[-1], "all 19 checks passed")
         self.assertEqual(snapshot(self.run_dir), before)
 
     def test_usage_errors(self):
@@ -356,6 +360,24 @@ class CheckRunTest(unittest.TestCase):
             handle.write("\n```{r}\n1 + 1\n```\n")
         self.assertIn("02_mock_r", self.assert_only("freeze_hashes"))
 
+    def test_layout_notebooks_shared_file(self):
+        build_run(self.run_dir)
+        os.remove(self.path("secondary", "notebooks", "magic_verification.yml"))
+        failed, details = self.check("--expect-gpu")
+        self.assertEqual(failed, ["layout_notebooks", "shared_records"], details)
+        self.assertIn("magic_verification.yml", details["layout_notebooks"])
+
+    def test_shared_records(self):
+        build_run(self.run_dir)
+        write(self.path("secondary", "notebooks", "_freeze", "01_mock_py", "magic_shared.md5"),
+              "%s  magic_verification.yml\n" % ("0" * 32))
+        self.assertIn("_freeze/01_mock_py/magic_shared.md5", self.assert_only("shared_records"))
+
+    def test_shared_records_missing(self):
+        build_run(self.run_dir)
+        os.remove(self.path("secondary", "notebooks", "_freeze", "02_mock_r", "magic_shared.md5"))
+        self.assertIn("no _freeze/02_mock_r/magic_shared.md5", self.assert_only("shared_records"))
+
     def test_params_paths(self):
         build_run(self.run_dir)
         path = self.path("secondary", "notebooks", "02_mock_r.params.yml")
@@ -399,6 +421,8 @@ def css_data_uri(css, encoding):
 
 
 PLOTLY = "<script>/** * plotly.js v2.35.2 * Copyright 2012-2024, Plotly, Inc. */ var u = 'https://cdn.plot.ly/x';</script>"
+PLOTLY_4 = ('<script type="text/javascript">/**\n* plotly.js v4.1.1\n* Copyright 2012-2026, Plotly, Inc.\n*/ '
+            'var u = "https://cdn.plot.ly/x"; var f = "file:///none"; import("https://cdn.plot.ly/y.js");</script>')
 PAGES = {
     "clean": page("clean"),
     "remote_script": page("x", '<script src="https://cdn.jsdelivr.net/npm/jquery@3.5.1/dist/jquery.min.js"></script>'),
@@ -412,6 +436,13 @@ PAGES = {
     "css_url_quoted_http": page("x", "<style>.a { background: url('http://example.org/b.png'); }</style>"),
     "style_data_only": page("x", "<style>.a { background: url(data:image/svg+xml;utf8,<svg/>); }</style>"),
     "plotly_banner": page("x", PLOTLY),
+    "plotly_4_with_attributes": page("x", PLOTLY_4),
+    "module_import": page("x", '<script type="module">import "https://example.org/m.js";</script>'),
+    "module_import_from": page("x", "<script type=\"module\">import { a } from '//example.org/m.js';</script>"),
+    "dynamic_import": page("x", '<script>import ( "http://example.org/m.js" ).then(function (m) { return m; });</script>'),
+    "data_script_import": page("x", '<script src="data:text/javascript;base64,%s"></script>'
+                               % base64.b64encode(b'import("//example.org/m.mjs");').decode()),
+    "local_import": page("x", '<script type="module">import "./local.js"; const t = "from https://example.org";</script>'),
     "plotly_without_banner": page("x", "<script>var u = 'https://cdn.plot.ly/x';</script>"),
     "file_url": page("x", "<a href=\"file:///home/x\">x</a>"),
     "theme_path": page("x", "<p>see _magic_theme/vendor/require.min.js</p>"),
@@ -433,6 +464,16 @@ class MirrorTest(unittest.TestCase):
     def test_findings_of_the_mirror(self):
         self.assertEqual(check_run.page_problems(PAGES["clean"]), [])
         self.assertEqual(check_run.page_problems(PAGES["plotly_banner"]), [])
+        self.assertEqual(check_run.page_problems(PAGES["plotly_4_with_attributes"]), [])
+        self.assertEqual(check_run.page_problems(PAGES["local_import"]), [])
+        self.assertEqual(check_run.page_problems(PAGES["module_import"]),
+                         ["remote module imported in a <script> element: https://example.org/m.js"])
+        self.assertEqual(check_run.page_problems(PAGES["data_script_import"]),
+                         ["remote module imported in a data: script: //example.org/m.mjs"])
+        self.assertIn("remote module imported in a <script> element: //example.org/m.js",
+                      check_run.page_problems(PAGES["module_import_from"]))
+        self.assertIn("remote module imported in a <script> element: http://example.org/m.js",
+                      check_run.page_problems(PAGES["dynamic_import"]))
         self.assertEqual(check_run.page_problems(PAGES["fragment"]), [])
         self.assertIn("page contains cdn.", check_run.page_problems(PAGES["plotly_without_banner"]))
         self.assertIn("@import in a data: stylesheet", check_run.page_problems(PAGES["css_import_base64"]))

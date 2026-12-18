@@ -12,12 +12,13 @@ jupyter:
     name: magic-r-sc-base
 ---
 
-This stage reads its parameters file, loads the AnnData checkpoint of the Python stage natively with anndataR (no Python is involved) and the per-cluster table of its own bundle, and draws every figure from the loaded data with ggplot2.
+This stage reads its parameters file and the settings file shared by the stages, loads the AnnData checkpoint of the Python stage natively with anndataR (no Python is involved) and the per-cluster table of its own bundle, and draws every figure from the loaded data with ggplot2.
 
 ```{r}
 #| label: load
 library(ggplot2)
 p <- yaml::read_yaml("02_mock_r.params.yml")
+settings <- yaml::read_yaml("magic_verification.yml")
 artifact <- function(key, kind) {
   manifest <- jsonlite::fromJSON(file.path(p$bundles[[key]], "manifest.json"), simplifyVector = FALSE)
   file.path(p$bundles[[key]], Filter(function(a) a$kind == kind, manifest$artifacts)[[1]]$path)
@@ -27,6 +28,7 @@ clusters <- read.delim(artifact("mock_r_anndata", "cluster_summary"))
 min_cells <- p$min_cells
 cat(p$analysis_id, ":", adata$n_obs(), "cells x", adata$n_vars(), "genes\n")
 cat("Python initialised:", reticulate::py_available(initialize = FALSE), "\n")
+cat("Shared settings:", settings$label, "\n")
 clusters
 ```
 
