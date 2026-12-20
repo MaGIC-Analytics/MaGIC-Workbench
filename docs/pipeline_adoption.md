@@ -18,7 +18,7 @@ each, and the report. Paths below are relative to the repository root.
 | A kernels file, `assets/magic_kernels.json`: the tiers with their image versions, kernel names and display names, the assembly image, and the tier of every stage notebook ([schema and rules](../schemas/README.md)) | [`verification/assets/magic_kernels.json`](../verification/assets/magic_kernels.json) |
 | The stage notebooks, in a folder of the pipeline, one `<stage>.qmd` per stage | [`verification/notebooks/01_mock_py.qmd`](../verification/notebooks/01_mock_py.qmd), [`verification/notebooks/02_mock_r.qmd`](../verification/notebooks/02_mock_r.qmd) |
 | Shared files, which every stage reads from beside its notebook (plotting code, a conventions file), given to every stage alias and to `QUARTO_ASSEMBLE` | [`verification/assets/magic_verification.yml`](../verification/assets/magic_verification.yml) |
-| `QUARTO_STAGE` from MaGIC-Modules, included once per stage notebook under an alias, and `QUARTO_ASSEMBLE` once, with the report theme of its module (`modules/magic/quarto/assemble/assets/theme`) | the includes and the wiring in [`verification/main.nf`](../verification/main.nf) |
+| `QUARTO_STAGE` from MaGIC-Modules, included under one alias per stage notebook (or per tier, when several notebooks share an image: section 6), and `QUARTO_ASSEMBLE` once, with the report theme of its module (`modules/magic/quarto/assemble/assets/theme`) | the includes and the wiring in [`verification/main.nf`](../verification/main.nf) |
 | One `withName` `container` line per stage alias, naming the image of its notebook's tier, even where it equals the module's default | `STAGE_PY` and `STAGE_R` in [`verification/conf/modules.config`](../verification/conf/modules.config) |
 | The publish layout below | the `publishDir` settings in the same file |
 | The kernels file copied unchanged to `<outdir>/pipeline_info/magic_kernels.json` in every run | `kernels_file.copyTo(...)` in `verification/main.nf` |
@@ -281,39 +281,69 @@ cluster in the [cluster runbook](cluster_runbook.md).
 
 ## 6. Bringing an existing pipeline over: magic-rnaseq
 
-**This is a plan. Nothing of it is built.** In magic-rnaseq 1.0.0 the differential expression
-steps run in `magic-r-de` 1.0.1 (`TXIMPORT`, `DESEQ2`, `DE_PLOTS`) and `magic-r-enrich` 1.0.1
-(`PATHWAY`, `GSVA`, `WGCNA`, `STRING_PPI`). The report is one self-contained page:
-`QUARTO_REPORT`, in `magic-r-report`, renders the template `magic_de_report.qmd` (or the one
-given with `--report_template`) over all bundles of the analysis and publishes it as
-`secondary/magic_rnaseq_report.html`.
+magic-rnaseq adopted the foundation in its release 1.1.0. Up to 1.0.0 its report was one
+self-contained page: a single process, `QUARTO_REPORT`, rendered one template in a report image
+over all bundles of the analysis and published `secondary/magic_rnaseq_report.html`. In 1.1.0
+that process and its page are replaced, not kept beside the new report. The move consisted of:
 
-Adopting the foundation would need:
+1. **Tier images with a kernel.** The differential expression steps already ran in two images,
+   `magic-r-de` (`TXIMPORT`, `DESEQ2`, `DE_PLOTS`) and `magic-r-enrich` (`PATHWAY`, `GSVA`,
+   `WGCNA`, `STRING_PPI`). Their versions 1.0.2 add IRkernel, knitr, rmarkdown, yaml, the
+   htmlwidgets of an interactive page and Quarto to the analysis packages of 1.0.1, and were
+   published before the pipeline release; see the README of MaGIC-Containers ("The RNA-seq
+   images as tier images (1.0.2)"). The analysis steps moved to 1.0.2 together with the
+   stages, so that each tier image appears at one version in the pipeline.
+2. **Stage notebooks in place of the report template.** Seven R notebooks in
+   `assets/notebooks/`, each a live reader of the bundles of the steps it follows:
 
-1. **Tier images with a kernel**: `magic-r-de` and `magic-r-enrich` 1.0.2 with IRkernel, knitr,
-   rmarkdown, yaml and Quarto, published before the pipeline release. What each image lacks,
-   and the release order, are in the README of MaGIC-Containers ("Interactive notebooks for the
-   RNA-seq images").
-2. **Stage notebooks in place of the report template**: R notebooks in the form of section 2,
-   each a live reader of the bundles of the steps it follows (for example one for the
-   differential expression bundles in the `magic-r-de` tier and one for the enrichment bundles
-   in the `magic-r-enrich` tier), a `QUARTO_STAGE` alias per notebook with its `container` line,
-   and `QUARTO_ASSEMBLE` for the report.
-3. **The kernels file**: tiers `magic-r-de` and `magic-r-enrich` at 1.0.2, unversioned kernel and
-   display names, the assembly image `magic-quarto-assemble`, the notebook map, copied to
-   `pipeline_info/` in every run, and the parity check in the pipeline's CI. Its `pipeline`
-   field must match `^[a-z][a-z0-9-]{0,63}$` (for example `magic-rnaseq`; the manifest name
-   `magic/rnaseq` does not).
+   | Notebook | Tier | Bundles it reads |
+   |---|---|---|
+   | `00_summary.qmd` | `magic-r-de` | every bundle of the run |
+   | `10_exploratory.qmd`, `20_differential_expression.qmd` | `magic-r-de` | `deseq2`, `de_plots` |
+   | `30_pathway.qmd` | `magic-r-enrich` | `deseq2`, `pathway` |
+   | `40_gsva.qmd` | `magic-r-enrich` | `deseq2`, `gsva` |
+   | `50_wgcna.qmd` | `magic-r-enrich` | `deseq2`, `wgcna` |
+   | `60_string_ppi.qmd` | `magic-r-enrich` | `deseq2`, `string_ppi` |
 
-To settle before that work starts, from the pipeline as it is:
+   The shared files are `magic_conventions.yml` and `magic_notebook.R` from the same folder and
+   the figure code of the analysis modules that ran (`magic_de_plots.R`,
+   `magic_pathway_plots.R`, ...), which the differential analysis subworkflow emits; a stage
+   gets the two notebook files and the figure code its notebook sources.
+3. **One `QUARTO_STAGE` alias per tier.** `STAGE_DE` and `STAGE_ENRICH`, each with its
+   `container` line, render several notebooks, one task per notebook. A page is rendered when
+   every bundle it reads exists, the run summary when any bundle does, so a run without an
+   optional module has no page for it. `QUARTO_ASSEMBLE` runs with `--landing 00_summary`: the
+   report opens on the run summary.
+4. **The kernels file and its checks.** `assets/magic_kernels.json` names the two tiers at
+   1.0.2 with unversioned kernel and display names, the assembly image `magic-quarto-assemble`
+   1.0.0 and the tier of each of the seven notebooks, and is copied to `pipeline_info/` in
+   every run. Its `pipeline` field is `magic-rnaseq`: the field must match
+   `^[a-z][a-z0-9-]{0,63}$`, which the manifest name `magic/rnaseq` does not. The CI job
+   "kernels file and container parity" of the pipeline runs `validate_kernels.py` and
+   `check_parity.py` from a pinned commit of this repository, with one `--stage-process` per
+   notebook (three name `STAGE_DE`, four `STAGE_ENRICH`).
 
-- magic-rnaseq publishes its bundles under short names (`secondary/de`, `secondary/plots`, ...),
-  not under the folder names they are emitted with; the params paths of a stage notebook would
-  not resolve in the published tree.
-- With `--publish_manifests false` the bundles are published without `manifest.json`, through
-  which a stage notebook finds its checkpoint.
-- Whether `QUARTO_REPORT` and its single-page report stay beside the new report or are
-  replaced by it.
+Three properties of the pipeline as it was had to change with it, and are what a user of 1.0.0
+meets when moving to 1.1.0:
+
+- **Bundle folder names.** 1.0.0 published its bundles under short names (`secondary/de`,
+  `secondary/plots`, ...), where the params paths of a stage notebook would not resolve. 1.1.0
+  publishes them under the folder names they are emitted with,
+  `secondary/<analysis_id>.<module_key>/` (for example `<analysis_id>.deseq2/`,
+  `<analysis_id>.de_plots/`).
+- **Manifests always published.** `--publish_manifests` is removed, because a stage notebook
+  finds its checkpoint through `manifest.json`; `--report_template` is removed with the
+  template. A run that still passes either stops at start-up.
+- **The report is a folder.** `secondary/report/` holds `index.html` and one page per notebook
+  that was rendered, `secondary/notebooks/` the notebooks with their parameters and frozen
+  results; `secondary/magic_rnaseq_report.html` is no longer written.
+
+The release was run on a full human dataset (12 samples, every optional module) with Docker on
+a workstation and under Apptainer with the SLURM executor, and the cluster output was reopened
+with the tools of this repository: a release folder written by `magic-deploy-kernels`, a
+`magic-lab` session in which one notebook on each kernel ran without an error, and
+`magic-render --assemble`, which rebuilt the report from a re-rendered notebook. The README of
+the pipeline states this under "Requirements and tested environments".
 
 magic-rnaseq passes one analysis per run to its differential expression steps, which fits the
 one-analysis rule of section 3, and none of these steps reads a MultiQC output.
