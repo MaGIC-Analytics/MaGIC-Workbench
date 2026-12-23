@@ -53,8 +53,11 @@ apptainer {
 
 process {
     withLabel: process_gpu {
-        clusterOptions   = '--gpus=1'
-        containerOptions = '--nv'
+        // One GPU and the NVIDIA driver in the container, unless the pipeline sets ext.use_gpu
+        // to false for the task. The value is compared as text: a parameter given on the
+        // command line can reach the task as the text 'false'.
+        clusterOptions   = { task.ext.use_gpu.toString() == 'false' ? null : '--gpus=1' }
+        containerOptions = { task.ext.use_gpu.toString() == 'false' ? null : '--nv' }
     }
 }
 ```
@@ -63,6 +66,7 @@ The paths are placeholders (`<shared root>` is `/shared/magic` here); `--gpus=1`
 site's GPU request, and a `queue` line for a GPU partition goes in the same block when one is
 needed. The example passes `nextflow lint`, and `nextflow config -flat` resolves it to
 `apptainer.libraryDir = null` while the folder is missing and to the folder once it exists.
+The two closures are shown by `nextflow config -flat` as written; they are evaluated per task.
 
 - **`apptainer.libraryDir`** is `<shared root>/images`, the folder `magic-deploy-kernels` fills.
   For an image reference Nextflow looks for the file named after it (the reference with `:` and
@@ -79,8 +83,12 @@ needed. The example passes `nextflow lint`, and `nextflow config -flat` resolves
   it off.
 - **`--nv` and the GPU request** sit on `process_gpu` only, inside a
   `process { withLabel: process_gpu { ... } }` block: `clusterOptions` asks the scheduler for
-  the GPU, `containerOptions = '--nv'` gives the container the NVIDIA driver.
-  No other label gets either.
+  the GPU, `containerOptions` gives the container the NVIDIA driver (`--nv`).
+  No other label gets either. Both are closures, so that a pipeline can switch them off for a
+  task ([below](#running-a-gpu-step-without-a-gpu)), and both are written once. A profile that
+  sends `process_gpu` tasks to a GPU partition sets only `queue` for the label: a plain
+  `clusterOptions = '--gpus=1'` line in such a profile replaces the closure, and the GPU is
+  requested again whatever the pipeline says.
 - **`apptainer.envWhitelist` names `CUDA_VISIBLE_DEVICES`.** Nextflow starts every Apptainer
   task under `env -` with only `PATH`, the task's temporary folders and its work directory set,
   so nothing else of the job's environment reaches the task. With the line, each task script
@@ -93,6 +101,55 @@ needed. The example passes `nextflow lint`, and `nextflow config -flat` resolves
 
 The runbook's block 10 prints the resolved lines (`nextflow config -flat`) before a run, and its
 block 12 shows that a run pulled nothing.
+
+### Running a GPU step without a GPU
+
+A pipeline whose GPU steps also run on the CPU says so with the process setting `ext.use_gpu`.
+In the pipeline's own configuration:
+
+```groovy
+params {
+    use_gpu = true
+}
+
+process {
+    withLabel: process_gpu {
+        ext.use_gpu = params.use_gpu
+    }
+}
+```
+
+The closures of the site configuration read the setting for each task:
+
+| `ext.use_gpu` of the task | GPU request | `--nv` |
+|---|---|---|
+| not set (the pipeline does not use the setting) | yes | yes |
+| `true` | yes | yes |
+| `false` | no | no |
+
+With `--use_gpu false` a `process_gpu` task is submitted without the GPU request and its
+container starts without `--nv`. It keeps everything else of the label: cores, memory, time
+limit and partition. A site that uses this therefore sends `process_gpu` tasks to partitions
+that accept a job without a GPU.
+
+- **Write the plain form.** `ext.use_gpu = params.use_gpu` reaches the task as a Boolean.
+  Written as a closure (`ext.use_gpu = { params.use_gpu }`), a value given on the command line
+  reaches the task as the text `false`, which a Boolean test takes for true. The site closures
+  compare the value as text, so they handle both forms; pipeline code that needs the choice
+  reads `params.use_gpu`, not `task.ext.use_gpu`.
+- **`ext` settings combine per key.** A process that gets `ext.args` by name
+  (`withName:`) and `ext.use_gpu` by label has both.
+- **The step must work without the driver.** Without `--nv` the container holds no NVIDIA
+  libraries, so the step sees no device even when its job lands on a GPU node.
+- **One run without changing the pipeline:** an extra configuration file with
+  `process { withLabel: process_gpu { ext.use_gpu = false } }`, given with `-c` after the site
+  configuration, switches the request off for that run. Block 17 of the runbook does this with
+  the verification workflow.
+
+Measured with Nextflow 26.10.5 through its SLURM executor, the request and the container
+options read from each task's job script (`.command.run`): the three rows of the table for the
+plain and the closure form, with and without a partition profile, and the verification
+workflow without a GPU.
 
 ## 3. GPU confinement
 

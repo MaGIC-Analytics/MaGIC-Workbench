@@ -19,7 +19,8 @@ How to use it:
 Contents: 1 variables, 2 checkouts, 3 site values, 4 preflight on the login node, 5 preflight
 on compute nodes, 6 micromamba, 7 host environment, 8 images and kernels, 9 kernel check,
 10 batch run, 11 verdict, 12 zero re-pull, 13 second run with `-resume`, 14 copy-back,
-15 interactive session, 16 what to send back, then [When a block fails](#when-a-block-fails).
+15 interactive session, 16 what to send back, 17 optional batch run without the GPU, then
+[When a block fails](#when-a-block-fails).
 
 **GPU isolation.** On a cluster where SLURM does not confine devices to a job, a job sees every
 GPU of its node in `nvidia-smi` and is restricted only by `CUDA_VISIBLE_DEVICES`. This runbook
@@ -452,7 +453,8 @@ mkdir -p "$LAUNCH_DIR" && cd "$LAUNCH_DIR"
 **Expect:** `apptainer.enabled = true`, `apptainer.ociAutoPull = false`,
 `apptainer.libraryDir = '<shared root>/images'` (the folder of block 8),
 `apptainer.envWhitelist` naming `CUDA_VISIBLE_DEVICES`, `process.executor = 'slurm'`, and for
-`process_gpu` a queue, a GPU request in `clusterOptions` and `--nv` in `containerOptions`.
+`process_gpu` a queue, a GPU request in `clusterOptions` and `--nv` in `containerOptions`
+(plain values, or closures that hold them and read `task.ext.use_gpu`).
 
 **If not:** no `libraryDir` line, `libraryDir = null`, or another folder: the site configuration
 does not use the image library (or the folder does not exist yet: block 8); the run would pull
@@ -730,8 +732,80 @@ Paste these, in this order, into one message:
 11. Block 14: the size of the archive; send the archive itself as well.
 12. Block 15: the ticked checklist (say which item failed and how), the `diff` and `md5sum -c`
     output, the last line of `check_run.py`, and the CPU session's console and dry-run lines.
-13. For any block that did not match: the block number, its whole output and, for a Nextflow
+13. Block 17, when you ran it: the whole output.
+14. For any block that did not match: the block number, its whole output and, for a Nextflow
     failure, `$LAUNCH_DIR/.nextflow.log`.
+
+---
+
+## 17. Optional: batch run without the GPU
+
+For a site whose configuration lets a pipeline switch the GPU request off with `ext.use_gpu`
+([Running a GPU step without a GPU](site_configuration.md#running-a-gpu-step-without-a-gpu)).
+It needs blocks 1 and 3 in this shell and the release of block 8, and it leaves the run of
+block 10 alone: it writes a run folder of its own. The verification workflow does not set
+`ext.use_gpu`, so a small configuration file in the launch folder sets it to `false` for this
+run. In a new shell, run the first of the three parts again before the others: it sets
+`NOGPU_RUN` and changes nothing else.
+
+Login node. First the file and the resolved settings:
+
+```bash
+export NOGPU_RUN="$MAGIC_RUN_ROOT/verification-no-gpu-1"
+mkdir -p "$NOGPU_RUN.launch" && cd "$NOGPU_RUN.launch"
+printf 'process {\n    withLabel: process_gpu {\n        ext.use_gpu = false\n    }\n}\n' > no_gpu.config
+"$NEXTFLOW" -c "$MAGIC_CONFIGS/nextflow.config" -c no_gpu.config config "$MAGIC_WORKBENCH/verification" \
+    -profile "apptainer,$MAGIC_SITE_PROFILES" -flat \
+    | grep -E "withLabel:process_gpu'\.(queue|clusterOptions|containerOptions|ext\.use_gpu)"
+```
+
+**Expect:** `clusterOptions` and `containerOptions` as closures that read `task.ext.use_gpu`,
+the `queue` line of block 10, and `process.'withLabel:process_gpu'.ext.use_gpu = false`.
+
+**If not:** `clusterOptions` or `containerOptions` as a plain value (`= '--gpus=1'`, `= '--nv'`):
+the site configuration, or one of its profiles, sets the request unconditionally and no pipeline
+can switch it off; this block does not apply until that is changed.
+
+Then the run (in `tmux`, as in block 10; without `--expect_gpu`, the Python step runs on the
+CPU when it sees no device):
+
+```bash
+cd "$NOGPU_RUN.launch"
+if [ -e "$NOGPU_RUN" ]; then
+    echo "$NOGPU_RUN exists: for a fresh run set another NOGPU_RUN"
+else
+    "$NEXTFLOW" run "$MAGIC_WORKBENCH/verification/main.nf" -c "$MAGIC_CONFIGS/nextflow.config" -c no_gpu.config \
+        -profile "apptainer,$MAGIC_SITE_PROFILES" \
+        --outdir "$NOGPU_RUN" -work-dir "$NOGPU_RUN.work"
+fi
+```
+
+**Expect:** `Analysis PRJ042: 500 cells x 50 genes, seed 42; the Python GPU stage runs on the CPU
+when it sees no CUDA device`, then the five processes of block 10, each `1 of 1 ✔`.
+
+Then, **read-only**, what the GPU step asked for and what it saw:
+
+```bash
+gpu_task="$(awk -F'\t' '$4 ~ /^MOCK_PY_GPU/ {print $3, $NF}' "$NOGPU_RUN/pipeline_info/execution_trace.txt")"
+echo "MOCK_PY_GPU: SLURM job ${gpu_task% *}, task folder ${gpu_task#* }"
+sacct -j "${gpu_task% *}" -X --format=JobID,Partition,NodeList,AllocTRES%60,State
+grep '^#SBATCH' "${gpu_task#* }/.command.run" | grep -v -- ' -[Jo] '
+grep -o 'apptainer exec [^"]*\.img' "${gpu_task#* }/.command.run"
+grep -E '^(cupy_device_count|torch_device_count|gpu_visible)' "$NOGPU_RUN/secondary/PRJ042.mock_py_gpu/tables/PRJ042.gpu_diagnostics.tsv"
+python3 "$MAGIC_WORKBENCH/tests/end_to_end/check_run.py" "$NOGPU_RUN" | tail -n 1
+```
+
+**Expect:** the job on a partition of the `queue` line above, `COMPLETED`, with no GPU
+(`gres/gpu`) in `AllocTRES`; `#SBATCH` lines with the cores, time, memory and partition of
+`process_gpu` and no GPU request (the same task of block 10 has the site's request there, for
+example `#SBATCH --gpus=1`); the `apptainer exec` line without `--nv`; `cupy_device_count 0`,
+`torch_device_count 0`, `gpu_visible false`; and `all 14 checks passed`.
+
+**If not:** a GPU request among the `#SBATCH` lines, or `--nv` in the `apptainer exec` line: the
+setting did not reach the task. Paste the resolved settings above, the two lines and the output
+of `"$NEXTFLOW" -version`. A job that the scheduler refuses or leaves pending with a reason
+that names the partition: the partition of `process_gpu` takes only jobs with a GPU; report it,
+because a pipeline run with its GPU switched off would wait there too.
 
 ---
 

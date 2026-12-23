@@ -165,6 +165,12 @@ imports CuPy. `QUARTO_STAGE` sets `HOME` to the task directory; an analysis step
 Python in this tier sets `CUPY_CACHE_DIR="$PWD/.cupy"` before Python starts (see
 [`verification/modules/local/mock_py_gpu/main.nf`](../verification/modules/local/mock_py_gpu/main.nf)).
 
+**A GPU step that also runs on the CPU.** A site configuration can leave out the GPU request
+and `--nv` for a `process_gpu` task whose `ext.use_gpu` is false. A pipeline with such steps
+sets `withLabel: process_gpu { ext.use_gpu = params.use_gpu }` in its own configuration
+(the plain form, not a closure); a pipeline that sets nothing always gets the GPU. See
+[Running a GPU step without a GPU](site_configuration.md#running-a-gpu-step-without-a-gpu).
+
 ## 3. The rules that bite
 
 - **Neither Quarto module may consume a MultiQC output.** Both emit `versions.yml` on the
