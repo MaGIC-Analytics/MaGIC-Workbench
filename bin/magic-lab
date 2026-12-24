@@ -28,6 +28,10 @@ offers only the manifest's kernel names (KernelSpecManager.allowed_kernelspecs) 
 own Python (KernelSpecManager.ensure_native_kernel=False). Kernels in the user's home or in
 the host environment never appear, and the user's own Jupyter configuration is not read.
 
+No outside requests: the server fetches no Jupyter news (LabApp.news_url=None, which also
+removes the prompt that offers it) and never checks for a newer JupyterLab
+(LabApp.check_for_updates_class=jupyterlab.NeverCheckForUpdate).
+
 Session folders: <run_dir>/.magic-lab/<session>/ (hidden; private to the user), or under
 $SCRATCH/.magic-lab/ when the run folder is not writable. They hold the kernel connection
 files, the server's runtime files with its token, the job script and the server log.
@@ -95,10 +99,15 @@ export PYTHONNOUSERSITE=1
 
 port="$("$HOST_PREFIX/bin/python3" -I -c 'import socket; s = socket.socket(); s.bind(("", 0)); print(s.getsockname()[1])')"
 
+# JupyterLab itself makes no outside request: with no news address the server fetches no
+# Jupyter news and the browser shows no prompt that offers it, and the update check never asks
+# for a newer JupyterLab.
 cd "$RUN_DIR"
 exec jupyter lab --no-browser \\
     --ip="$LISTEN_IP" --port="$port" --ServerApp.port_retries=50 \\
     --ServerApp.root_dir="$RUN_DIR" \\
+    --LabApp.news_url=None \\
+    --LabApp.check_for_updates_class=jupyterlab.NeverCheckForUpdate \\
     --KernelSpecManager.ensure_native_kernel=False \\
     --MappingKernelManager.default_kernel_name={default_kernel} \\
 {allowed}

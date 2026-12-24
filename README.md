@@ -129,6 +129,11 @@ their `launch.sh` passes into the container. A kernel in `~/.local/share/jupyter
 `JUPYTER_PATH` or in the host environment never appears, and `~/.jupyter` is not read (nor are
 the user's own JupyterLab settings).
 
+JupyterLab itself makes no outside request: the server starts with `LabApp.news_url=None`, so it
+fetches no Jupyter news and the browser never shows the prompt that offers it, and with
+`LabApp.check_for_updates_class=jupyterlab.NeverCheckForUpdate`, so it never looks for a newer
+JupyterLab.
+
 Session folders are `<run_dir>/.magic-lab/<date-time>-<random>/` (mode 700), or
 `$SCRATCH/.magic-lab/…` when the run folder is not writable. They hold the kernel connection
 files and the server's runtime file with its token, so they must be private to the user and

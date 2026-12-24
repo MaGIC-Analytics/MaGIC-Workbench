@@ -180,6 +180,15 @@ PY
     c="$(mutate lab_no_allowed_list bin/magic-lab \
         'for name in kernel_names)' 'for name in [])')"
     expect_failure lab_no_allowed_list "no allowed_kernelspecs" session "$c"
+
+    c="$(mutate lab_news_address bin/magic-lab \
+        '--LabApp.news_url=None' '--LabApp.news_url=https://news.invalid/feed.xml')"
+    expect_failure lab_news_address "JupyterLab has a news address" session "$c"
+
+    c="$(mutate lab_update_check bin/magic-lab \
+        '--LabApp.check_for_updates_class=jupyterlab.NeverCheckForUpdate' \
+        '--LabApp.check_for_updates_class=jupyterlab.handlers.announcements.CheckForUpdate')"
+    expect_failure lab_update_check "JupyterLab's update check left on" session "$c"
 else
     echo "(session isolation mutations skipped: pass --site-env and --manifest)"
 fi

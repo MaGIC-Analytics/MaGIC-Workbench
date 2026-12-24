@@ -736,6 +736,8 @@ class LabTest(SiteTestCase):
         for name in ("JUPYTER_DATA_DIR", "JUPYTER_RUNTIME_DIR", "JUPYTER_CONFIG_DIR", "TMPDIR"):
             self.assertRegex(script, r'export %s="\$SESSION/' % name)
         self.assertIn("--KernelSpecManager.ensure_native_kernel=False", script)
+        self.assertIn("--LabApp.news_url=None \\\n", script)
+        self.assertIn("--LabApp.check_for_updates_class=jupyterlab.NeverCheckForUpdate \\\n", script)
         self.assertIn("--KernelSpecManager.allowed_kernelspecs=a \\\n", script)
         self.assertIn("--KernelSpecManager.allowed_kernelspecs=b\n", script)
         self.assertIn('--ServerApp.root_dir="$RUN_DIR"', script)

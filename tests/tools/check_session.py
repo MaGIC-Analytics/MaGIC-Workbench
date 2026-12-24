@@ -20,8 +20,10 @@ Checks (one PASS/FAIL line each; exit status 0 when all pass):
               has JUPYTER_PATH set to the release, JUPYTER_DATA_DIR, JUPYTER_RUNTIME_DIR,
               JUPYTER_CONFIG_DIR and TMPDIR inside its session folder, and the options
               allowed_kernelspecs and ensure_native_kernel=False on its command line; the
-              session folder is hidden in the run folder and private; stopping magic-lab
-              stops the server.
+              server has no news address and never checks for updates (its command line,
+              the page configuration of /lab, and empty answers of /lab/api/news and
+              /lab/api/update); the session folder is hidden in the run folder and private;
+              stopping magic-lab stops the server.
   cluster     magic-lab without --local: exactly one sbatch call, with the requested cores,
               memory and time, no GPU request without --gpu, the site's GPU request with
               --gpu, a partition or account only when the site file gives one, cores, memory
@@ -79,6 +81,15 @@ def get(port, token, path, attempts=30):
             if attempt == attempts - 1:
                 raise
             time.sleep(1)
+
+
+def page_config(port, token):
+    """The configuration JupyterLab embeds in its page, as the browser reads it."""
+    request = urllib.request.Request("http://127.0.0.1:%d/lab" % port, headers={"Authorization": "token " + token})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        html = response.read().decode()
+    match = re.search(r'<script id="jupyter-config-data" type="application/json">(.*?)</script>', html, re.S)
+    return json.loads(match.group(1)) if match else {}
 
 
 def parse_session_output(text):
@@ -212,6 +223,18 @@ def check_isolation(ctx):
     report("server_allowed_kernelspecs_option", allowed == ctx.kernels, str(allowed))
     report("server_no_native_kernel_option", "--KernelSpecManager.ensure_native_kernel=False" in cmdline)
     report("server_root_is_run_dir", "--ServerApp.root_dir=%s" % ctx.run_dir in cmdline)
+    report("server_no_news_address_option", "--LabApp.news_url=None" in cmdline)
+    report("server_no_update_check_option",
+           "--LabApp.check_for_updates_class=jupyterlab.NeverCheckForUpdate" in cmdline)
+    news = page_config(port, token).get("news")
+    report("page_news_disabled", news == {"disabled": True}, "news: %s" % news)
+    # Asked only when the options are in place: without them these two requests leave the site.
+    if "--LabApp.news_url=None" in cmdline:
+        answer = get(port, token, "/lab/api/news")
+        report("news_answer_empty", answer == {"news": []}, str(answer)[:200])
+    if "--LabApp.check_for_updates_class=jupyterlab.NeverCheckForUpdate" in cmdline:
+        answer = get(port, token, "/lab/api/update")
+        report("update_answer_empty", answer == {"notification": None}, str(answer)[:200])
     base = os.path.join(ctx.run_dir, ".magic-lab")
     mode = os.stat(session).st_mode & 0o777
     report("session_folder_hidden_and_private", os.path.dirname(session) == base and mode == 0o700,
