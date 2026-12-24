@@ -10,6 +10,8 @@
 #
 # Jupyter calls it as: @USAGE@
 #
+# MAGIC_KERNEL_HOME=DIR   the kernel's home directory is DIR/@KERNEL_NAME@ instead of the
+#                         caller's (magic-lab sets it to a folder of the session)
 # MAGIC_BLAS_THREADS=N    threads of OpenMP, OpenBLAS and MKL inside the kernel (default 1)
 # MAGIC_KERNEL_DRY_RUN=1  print what would run and exit: first every APPTAINERENV_ variable
 #                         as NAME=value, then the apptainer command, one argument per line
@@ -18,6 +20,7 @@ set -euo pipefail
 # ---------------------------------------------------------------------------------------------
 # Values fixed when the release was deployed
 # ---------------------------------------------------------------------------------------------
+KERNEL_NAME=@KERNEL_NAME@
 IMAGE_FILE=@IMAGE_FILE@
 TIER_GPU=@TIER_GPU@
 BIND_ROOTS=@BIND_ROOTS@
@@ -67,12 +70,36 @@ export APPTAINERENV_OMP_NUM_THREADS="$blas_threads"
 export APPTAINERENV_OPENBLAS_NUM_THREADS="$blas_threads"
 export APPTAINERENV_MKL_NUM_THREADS="$blas_threads"
 
-# R_LIBS_USER: a library folder that does not exist, so R never loads packages from the
-# user's own library in the home directory (which is mounted in the container).
+# R_LIBS_USER: a library folder that does not exist, so R never loads packages from a
+# library in the home directory.
 export APPTAINERENV_R_LIBS_USER=/.Rlibs
 
 # PYTHONNOUSERSITE: the same for Python's per-user site-packages in the home directory.
 export APPTAINERENV_PYTHONNOUSERSITE=1
+
+# Home directory. With MAGIC_KERNEL_HOME set, the kernel's home is a folder of its own,
+# $MAGIC_KERNEL_HOME/<kernel name>, and the caller's home is not mounted. Whatever a tool
+# writes below ~ (compiled CuPy kernels, Numba, Matplotlib and fontconfig caches, IPython
+# history, model folders) then stays in that folder, and IPython start-up files of the
+# caller's home are not run. The XDG folders are named too, so that a value set in the image
+# cannot point anywhere else. Kernels of different images never share the folder.
+# Without MAGIC_KERNEL_HOME Apptainer mounts the caller's home, as it does by default.
+kernel_home=""
+home_option=()
+if [ -n "${MAGIC_KERNEL_HOME:-}" ]; then
+    case "$MAGIC_KERNEL_HOME" in
+        /*) ;;
+        *)
+            echo "launch.sh: MAGIC_KERNEL_HOME must be an absolute path, not '$MAGIC_KERNEL_HOME'" >&2
+            exit 1
+            ;;
+    esac
+    kernel_home="${MAGIC_KERNEL_HOME%/}/$KERNEL_NAME"
+    home_option=(--home "$kernel_home")
+    export APPTAINERENV_XDG_CACHE_HOME="$kernel_home/.cache"
+    export APPTAINERENV_XDG_CONFIG_HOME="$kernel_home/.config"
+    export APPTAINERENV_XDG_DATA_HOME="$kernel_home/.local/share"
+fi
 
 # TMPDIR: the caller's temporary folder (a session folder of magic-lab, or the job's local
 # scratch). Apptainer maps the container's /tmp to the node's /tmp, so without this the
@@ -140,7 +167,8 @@ fi
 # ---------------------------------------------------------------------------------------------
 # The kernel
 # ---------------------------------------------------------------------------------------------
-command=(apptainer exec --cleanenv ${nv[@]+"${nv[@]}"} ${binds[@]+"${binds[@]}"} "$IMAGE_FILE"
+command=(apptainer exec --cleanenv ${nv[@]+"${nv[@]}"} ${home_option[@]+"${home_option[@]}"}
+         ${binds[@]+"${binds[@]}"} "$IMAGE_FILE"
          @KERNEL_COMMAND@)
 
 if [ "${MAGIC_KERNEL_DRY_RUN:-0}" = 1 ]; then
@@ -149,5 +177,8 @@ if [ "${MAGIC_KERNEL_DRY_RUN:-0}" = 1 ]; then
     done < <(compgen -e | grep '^APPTAINERENV_' | LC_ALL=C sort)
     printf '%s\n' "${command[@]}"
     exit 0
+fi
+if [ -n "$kernel_home" ]; then
+    (umask 077 && mkdir -p "$kernel_home")
 fi
 exec "${command[@]}"

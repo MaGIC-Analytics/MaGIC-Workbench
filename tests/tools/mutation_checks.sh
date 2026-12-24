@@ -110,6 +110,27 @@ c="$(mutate tmpdir_not_bound kernels/templates/launch.sh \
     '    add_bind "$TMPDIR"' '    :')"
 expect_failure tmpdir_not_bound "launch.sh does not bind TMPDIR" unit_tests "$c" test_tools.LaunchTest
 
+# ---- the kernel's home directory -----------------------------------------------------------------
+c="$(mutate home_not_given kernels/templates/launch.sh \
+    '    home_option=(--home "$kernel_home")' '    :')"
+expect_failure home_not_given "launch.sh does not give the kernel its own home" unit_tests "$c" test_tools.LaunchTest
+
+c="$(mutate home_shared_by_kernels kernels/templates/launch.sh \
+    'kernel_home="${MAGIC_KERNEL_HOME%/}/$KERNEL_NAME"' 'kernel_home="${MAGIC_KERNEL_HOME%/}"')"
+expect_failure home_shared_by_kernels "kernels of different images share one home" unit_tests "$c" test_tools.LaunchTest
+
+c="$(mutate home_xdg_not_named kernels/templates/launch.sh \
+    '    export APPTAINERENV_XDG_CACHE_HOME="$kernel_home/.cache"' '    :')"
+expect_failure home_xdg_not_named "launch.sh does not name XDG_CACHE_HOME" unit_tests "$c" test_tools.LaunchTest
+
+c="$(mutate home_not_created kernels/templates/launch.sh \
+    '    (umask 077 && mkdir -p "$kernel_home")' '    :')"
+expect_failure home_not_created "launch.sh does not create the kernel's home" unit_tests "$c" test_tools.LaunchTest
+
+c="$(mutate home_not_private kernels/templates/launch.sh \
+    '    (umask 077 && mkdir -p "$kernel_home")' '    (umask 022 && mkdir -p "$kernel_home")')"
+expect_failure home_not_private "the kernel's home is readable by others" unit_tests "$c" test_tools.LaunchTest
+
 # ---- the same three conditions in magic-render ----------------------------------------------
 c="$(mutate render_nv_ignores_tier kernels/magic_workbench.py \
     '    if not tier_gpu:
@@ -180,6 +201,10 @@ PY
     c="$(mutate lab_no_allowed_list bin/magic-lab \
         'for name in kernel_names)' 'for name in [])')"
     expect_failure lab_no_allowed_list "no allowed_kernelspecs" session "$c"
+
+    c="$(mutate lab_no_kernel_home bin/magic-lab \
+        'export MAGIC_KERNEL_HOME="$SESSION/home"' ':')"
+    expect_failure lab_no_kernel_home "MAGIC_KERNEL_HOME not set for the kernels" session "$c"
 
     c="$(mutate lab_news_address bin/magic-lab \
         '--LabApp.news_url=None' '--LabApp.news_url=https://news.invalid/feed.xml')"

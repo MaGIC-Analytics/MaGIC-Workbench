@@ -28,13 +28,20 @@ offers only the manifest's kernel names (KernelSpecManager.allowed_kernelspecs) 
 own Python (KernelSpecManager.ensure_native_kernel=False). Kernels in the user's home or in
 the host environment never appear, and the user's own Jupyter configuration is not read.
 
+Kernel home: each kernel's home directory is a folder of the session, home/<kernel name>
+(MAGIC_KERNEL_HOME, which the kernels' launch.sh reads), and the user's own home is not
+mounted in the kernel. Caches and other files that tools write below ~ stay in the session,
+IPython start-up files of the user's home are not run, and two sessions never share them.
+A file in the user's home is reachable from a kernel only below one of the site's bind roots.
+
 No outside requests: the server fetches no Jupyter news (LabApp.news_url=None, which also
 removes the prompt that offers it) and never checks for a newer JupyterLab
 (LabApp.check_for_updates_class=jupyterlab.NeverCheckForUpdate).
 
 Session folders: <run_dir>/.magic-lab/<session>/ (hidden; private to the user), or under
 $SCRATCH/.magic-lab/ when the run folder is not writable. They hold the kernel connection
-files, the server's runtime files with its token, the job script and the server log.
+files, the server's runtime files with its token, the job script, the server log and the
+kernels' home directories; a session folder can be removed once its session has ended.
 
 Exit status: 0 session started (with --local: ended normally); 1 the session failed;
 2 usage error, invalid manifest or site file, or the release is not deployed.
@@ -92,6 +99,10 @@ unset JUPYTER_CONFIG_PATH JUPYTER_PREFER_ENV_PATH JUPYTER_PLATFORM_DIRS
 
 # The server's temporary files (Jupytext converts .qmd files through them).
 export TMPDIR="$SESSION/tmp"
+
+# Each kernel's home directory is a folder below this one (launch.sh of the release reads the
+# variable), not the user's home: what tools write below ~ stays in the session.
+export MAGIC_KERNEL_HOME="$SESSION/home"
 
 # The host environment's Python sees no user packages and no PYTHONPATH.
 unset PYTHONPATH PYTHONHOME PYTHONSTARTUP
@@ -182,7 +193,7 @@ def create_session(run_dir):
     name = "%s-%s" % (time.strftime("%Y%m%d-%H%M%S"), secrets.token_hex(3))
     session = os.path.join(base, name)
     os.mkdir(session, 0o700)
-    for sub in ("data", "runtime", "config", "tmp"):
+    for sub in ("data", "runtime", "config", "tmp", "home"):
         os.mkdir(os.path.join(session, sub), 0o700)
     return session
 

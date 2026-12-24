@@ -18,7 +18,8 @@ Checks (one PASS/FAIL line each; exit status 0 when all pass):
               to folders with another kernelspec and configuration: GET /api/kernelspecs lists
               exactly the manifest's kernels and the default is one of them; the server process
               has JUPYTER_PATH set to the release, JUPYTER_DATA_DIR, JUPYTER_RUNTIME_DIR,
-              JUPYTER_CONFIG_DIR and TMPDIR inside its session folder, and the options
+              JUPYTER_CONFIG_DIR, TMPDIR and MAGIC_KERNEL_HOME (an existing private folder,
+              where the kernels' home directories go) inside its session folder, and the options
               allowed_kernelspecs and ensure_native_kernel=False on its command line; the
               server has no news address and never checks for updates (its command line,
               the page configuration of /lab, and empty answers of /lab/api/news and
@@ -218,6 +219,10 @@ def check_isolation(ctx):
         value = env.get(name, "")
         report("server_%s_in_session" % name, value.startswith(session + "/"), value or "unset")
     report("server_JUPYTER_CONFIG_PATH_unset", "JUPYTER_CONFIG_PATH" not in env)
+    kernel_home = env.get("MAGIC_KERNEL_HOME", "")
+    report("server_MAGIC_KERNEL_HOME_in_session",
+           kernel_home == os.path.join(session, "home") and os.path.isdir(kernel_home)
+           and os.stat(kernel_home).st_mode & 0o777 == 0o700, kernel_home or "unset")
     cmdline = proc_cmdline(pid)
     allowed = sorted(a.split("=", 1)[1] for a in cmdline if a.startswith("--KernelSpecManager.allowed_kernelspecs="))
     report("server_allowed_kernelspecs_option", allowed == ctx.kernels, str(allowed))

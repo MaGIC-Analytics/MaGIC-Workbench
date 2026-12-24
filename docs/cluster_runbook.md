@@ -348,6 +348,10 @@ it prints `keep` for each image and `nothing to change`. The listing: three `.im
 `ghcr.io-magic-analytics-<image>-1.0.0.img`, the kernels `magic-py-gpu-base` and
 `magic-r-sc-base`, folders `dr-xr-xr-x`, files `-r--r--r--`, the two `launch.sh` `-r-xr-xr-x`.
 
+After an update of the MaGIC-Workbench checkout (`git pull`), run the deployment again: it keeps
+every image and writes a `launch.sh` anew (`changed`) when the kernel launcher changed. Sessions
+started before that keep the launcher they started with until their kernels are restarted.
+
 **If not:** `conversion of ... failed`: read the Apptainer lines it shows; `no space left` means
 the temporary folder is too small (block 4). `MAGIC_SHARED_ROOT is not a folder`: create it
 (`mkdir -p`) with the permissions the core wants, then run again. `NOTE: host environment ...
@@ -635,8 +639,9 @@ running), then open the printed URL. Tick each item:
    diagnostics" table shows `cupy_device_count 1` and `torch_device_count 1` (what the batch task
    saw).
 4. The kernel itself: right-click in the notebook > New Console for Notebook, and run
-   `import os, cupy; print(cupy.cuda.runtime.getDeviceCount(), os.environ.get("CUDA_VISIBLE_DEVICES"))`.
-   It prints `1` and the session job's GPU index.
+   `import os, cupy; print(cupy.cuda.runtime.getDeviceCount(), os.environ.get("CUDA_VISIBLE_DEVICES"), os.path.expanduser("~"))`.
+   It prints `1`, the session job's GPU index and the kernel's home: the session folder printed
+   at the start, then `/home/magic-py-gpu-base` (not your own home).
 5. Change one plot: in the embedding cell change `s=8` to `s=40`, run that cell (bigger points),
    then save (Ctrl-S).
 6. `secondary/notebooks/02_mock_r.qmd` opens as cells on "MaGIC R single-cell (magic-r-sc-base)";

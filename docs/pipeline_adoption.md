@@ -165,6 +165,15 @@ imports CuPy. `QUARTO_STAGE` sets `HOME` to the task directory; an analysis step
 Python in this tier sets `CUPY_CACHE_DIR="$PWD/.cupy"` before Python starts (see
 [`verification/modules/local/mock_py_gpu/main.nf`](../verification/modules/local/mock_py_gpu/main.nf)).
 
+**Files a tool keeps in the home directory.** In a `magic-lab` session a kernel's home is a
+writable folder of the session (`<session folder>/home/<kernel_name>`), and `magic-render` gives
+a render a home of its own too. A tier image therefore needs no cache variable for interactive
+use: CuPy, Numba, Matplotlib, fontconfig and packages that keep a folder in `~` find a writable
+one, and nothing reaches the user's real home. The folder starts empty in every session, so a
+notebook must not expect a file there: pretrained models and other reference files are read
+from `MAGIC_MODEL_CACHE` or from the run folder by explicit path, never from a per-user
+download folder.
+
 **A GPU step that also runs on the CPU.** A site configuration can leave out the GPU request
 and `--nv` for a `process_gpu` task whose `ext.use_gpu` is false. A pipeline with such steps
 sets `withLabel: process_gpu { ext.use_gpu = params.use_gpu }` in its own configuration

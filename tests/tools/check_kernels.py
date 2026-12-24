@@ -32,6 +32,15 @@ Checks (one PASS/FAIL line each; exit status 0 when all pass):
                     the caller's TMPDIR, which the dry run passes and binds; with TMPDIR unset the
                     dry run passes nothing (no real kernel is started then: its temporary files
                     would go to the machine's /tmp).
+  kernel home       with MAGIC_KERNEL_HOME set (as magic-lab sets it) each kernel's home is
+                    MAGIC_KERNEL_HOME/<kernel name>: ~, HOME and the XDG folders inside the
+                    kernels, IPython's folder, Matplotlib's configuration and cache folders with
+                    the font cache written there, with a GPU the CuPy kernel cache, R's
+                    per-user cache folder; an IPython start-up file planted in the caller's
+                    home is not run (and is, as a control, without the variable); an .Rprofile
+                    planted there is read in neither case (the R tier image names a profile
+                    file that does not exist); the caller's home gains and changes no file; the
+                    folders are private; the dry run adds --home only with the variable.
 """
 
 import argparse
@@ -94,6 +103,37 @@ res <- list(
   anndataR = as.character(packageVersion("anndataR")),
   nvidia_smi = unname(Sys.which("nvidia-smi")),
   tempdir = tempdir()
+)
+cat("RESULT", jsonlite::toJSON(res, auto_unbox = TRUE), "\n")
+'''
+
+PY_HOME_PROBE = r'''
+import json, os
+import IPython.paths
+import matplotlib
+import matplotlib.font_manager          # writes the font cache
+res = {"home": os.path.expanduser("~"),
+       "env": {name: os.environ.get(name) for name in ("HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME")},
+       "ipython_dir": IPython.paths.get_ipython_dir(),
+       "startup": globals().get("MAGIC_HOME_BLEED", "not run"),
+       "mpl_config": matplotlib.get_configdir(), "mpl_cache": matplotlib.get_cachedir()}
+import cupy
+try:
+    devices = cupy.cuda.runtime.getDeviceCount()
+except cupy.cuda.runtime.CUDARuntimeError:
+    devices = 0
+if devices:
+    plus_two = cupy.ElementwiseKernel("float32 x", "float32 y", "y = x * x + 2", "magic_square_plus_two")
+    res["cupy_kernel"] = plus_two(cupy.arange(4, dtype=cupy.float32)).get().tolist()
+print("RESULT " + json.dumps(res))
+'''
+
+R_HOME_PROBE = r'''
+res <- list(
+  home = path.expand("~"),
+  env = as.list(Sys.getenv(c("HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"))),
+  rprofile = if (is.null(getOption("magic_home_bleed"))) "not read" else getOption("magic_home_bleed"),
+  user_cache = tools::R_user_dir("magic", "cache")
 )
 cat("RESULT", jsonlite::toJSON(res, auto_unbox = TRUE), "\n")
 '''
@@ -374,6 +414,86 @@ def check_nv(setup, py_base):
 R_BASE = {}
 
 
+def file_state(top):
+    """{path: (size, mtime)} of every file below top."""
+    state = {}
+    for folder, _, names in os.walk(top):
+        for name in names:
+            path = os.path.join(folder, name)
+            info = os.lstat(path)
+            state[path] = (info.st_size, info.st_mtime_ns)
+    return state
+
+
+def check_home(setup):
+    with open(os.path.join(setup.home, ".Rprofile"), "w") as handle:
+        handle.write('options(magic_home_bleed = "host")\n')
+    startup = os.path.join(setup.home, ".ipython", "profile_default", "startup")
+    os.makedirs(startup, exist_ok=True)
+    with open(os.path.join(startup, "00-bleed.py"), "w") as handle:
+        handle.write('MAGIC_HOME_BLEED = "host"\n')
+
+    # Control: without MAGIC_KERNEL_HOME the kernels live in the caller's home. IPython runs its
+    # start-up file; R reads no .Rprofile even there (R_PROFILE_USER of the image).
+    env = setup.env()
+    py, _ = run_kernel(setup, setup.py, env, PY_HOME_PROBE)
+    report("control_python_startup_file_runs_in_callers_home", py["startup"] == "host" and py["home"] == setup.home,
+           "start-up file: %s, home: %s" % (py["startup"], py["home"]))
+    r, _ = run_kernel(setup, setup.r, env, R_HOME_PROBE)
+    report("r_profile_not_read_in_callers_home", r["rprofile"] == "not read" and r["home"] == setup.home,
+           ".Rprofile: %s, home: %s" % (r["rprofile"], r["home"]))
+    penv, pargv = dry_run(setup, setup.py, env)
+    report("dry_run_no_home_option_without_MAGIC_KERNEL_HOME",
+           "--home" not in pargv and not [n for n in penv if n.startswith("APPTAINERENV_XDG_")])
+
+    base = os.path.join(setup.work, "kernel_home")
+    os.makedirs(base, mode=0o700)
+    env = setup.env(MAGIC_KERNEL_HOME=base)
+    before = file_state(setup.home)
+    py_home = os.path.join(base, setup.py["kernel_name"])
+    r_home = os.path.join(base, setup.r["kernel_name"])
+    xdg = {"XDG_CACHE_HOME": "/.cache", "XDG_CONFIG_HOME": "/.config", "XDG_DATA_HOME": "/.local/share"}
+
+    penv, pargv = dry_run(setup, setup.py, env)
+    report("dry_run_home_option", "--home" in pargv and pargv[pargv.index("--home") + 1] == py_home
+           and not os.path.exists(py_home), " ".join(pargv[:8]))
+
+    py, _ = run_kernel(setup, setup.py, env, PY_HOME_PROBE)
+    print("  python: ~=%s ipython=%s matplotlib=%s, %s" % (py["home"], py["ipython_dir"], py["mpl_config"], py["mpl_cache"]))
+    report("python_home_is_kernel_home", py["home"] == py_home and py["env"]["HOME"] == py_home, py["home"])
+    report("python_xdg_folders_in_kernel_home", all(py["env"][n] == py_home + tail for n, tail in xdg.items()), str(py["env"]))
+    report("python_startup_file_not_run", py["startup"] == "not run", py["startup"])
+    report("python_ipython_folder_in_kernel_home", py["ipython_dir"] == py_home + "/.ipython", py["ipython_dir"])
+    report("python_matplotlib_folders_in_kernel_home",
+           py["mpl_config"] == py_home + "/.config/matplotlib" and py["mpl_cache"] == py_home + "/.cache/matplotlib",
+           "%s, %s" % (py["mpl_config"], py["mpl_cache"]))
+    fonts = [n for n in os.listdir(os.path.join(py_home, ".cache", "matplotlib")) if n.startswith("fontlist")] \
+        if os.path.isdir(os.path.join(py_home, ".cache", "matplotlib")) else []
+    report("python_font_cache_written_in_kernel_home", bool(fonts), str(fonts))
+    if setup.gpu:
+        cache = os.path.join(py_home, ".cupy", "kernel_cache")
+        compiled = os.listdir(cache) if os.path.isdir(cache) else []
+        report("python_cupy_cache_in_kernel_home", py.get("cupy_kernel") == [2.0, 3.0, 6.0, 11.0] and bool(compiled),
+               "%d file(s) in %s" % (len(compiled), cache))
+    else:
+        print("  (no GPU: the CuPy kernel cache is not checked)")
+
+    r, _ = run_kernel(setup, setup.r, env, R_HOME_PROBE)
+    print("  R: ~=%s user cache=%s" % (r["home"], r["user_cache"]))
+    report("r_home_is_kernel_home", r["home"] == r_home and r["env"]["HOME"] == r_home, r["home"])
+    report("r_xdg_folders_in_kernel_home", all(r["env"][n] == r_home + tail for n, tail in xdg.items()), str(r["env"]))
+    report("r_profile_not_read", r["rprofile"] == "not read", r["rprofile"])
+    report("r_user_cache_in_kernel_home", r["user_cache"].startswith(r_home + "/"), r["user_cache"])
+
+    after = file_state(setup.home)
+    changed = sorted(p for p in set(before) | set(after) if before.get(p) != after.get(p))
+    report("callers_home_untouched", not changed, str(changed[:10]))
+    modes = {name: os.stat(os.path.join(base, name)).st_mode & 0o777 for name in sorted(os.listdir(base))}
+    report("kernel_homes_separate_and_private",
+           modes == {setup.py["kernel_name"]: 0o700, setup.r["kernel_name"]: 0o700},
+           str({name: oct(mode) for name, mode in modes.items()}))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--site-env", required=True)
@@ -389,6 +509,7 @@ def main():
     check_tmpdir(setup, py_base, r_base)
     check_blas(setup, py_base, r_base)
     check_nv(setup, py_base)
+    check_home(setup)
     leftovers = sorted(os.listdir(setup.runtime))
     report("no_connection_files_left", not [n for n in leftovers if n.startswith("kernel-")], str(leftovers))
     if failures:

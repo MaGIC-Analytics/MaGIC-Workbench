@@ -21,7 +21,8 @@ WORK is emptied first and must lie below one of the site's bind roots. Steps:
   3. start magic-lab --local on the run; for each stage notebook: open it through
      /api/contents/...?type=notebook, start its kernel through /api/sessions, run every code
      cell (no error, a PNG figure), check that the kernel's temporary folder lies in the
-     session's TMPDIR, save with the metadata JupyterLab writes, and check the file is
+     session's TMPDIR and that its home directory is the session's home/<kernel name>, save
+     with the metadata JupyterLab writes, and check the file is
      byte-identical; then edit one plot line, run the cell, save, and check that only that
      line changed;
   4. stop the session; magic-render the Python stage and magic-render --assemble the R stage;
@@ -330,6 +331,13 @@ async def notebook_loop(server, qmd, ctx):
         session_tmp = os.path.join(server.session, "tmp")
         report("%s_kernel_tempdir_in_session_TMPDIR" % qmd, (tempdir + "/").startswith(session_tmp + "/"),
                tempdir)
+        # The same for the home directory: the session's home/<kernel name>, not the caller's.
+        probe = "import os; print(os.path.expanduser('~'))" if qmd.endswith("_py.qmd") else 'cat(path.expand("~"))'
+        result = await kernel.request("execute_request", {
+            "code": probe, "silent": False, "store_history": False, "user_expressions": {},
+            "allow_stdin": False, "stop_on_error": True})
+        home = "".join(o.get("text", "") for o in result["outputs"] if o["output_type"] == "stream").strip()
+        report("%s_kernel_home_in_session" % qmd, home == os.path.join(server.session, "home", name), home)
         # Save after the cells ran on the release kernel, with the kernelspec metadata JupyterLab
         # writes (the deployed display name): the file must equal the one before it was opened.
         kernel.frontend_metadata(notebook)

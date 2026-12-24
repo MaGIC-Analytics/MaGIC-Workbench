@@ -15,6 +15,7 @@ import importlib.util
 import io
 import json
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -461,6 +462,50 @@ class LaunchTest(SiteTestCase):
         self.assertNotIn("APPTAINERENV_PYTHONPATH", env)
         self.assertEqual(env["APPTAINERENV_OMP_NUM_THREADS"], "1")
 
+    # home directory
+    def test_kernel_home(self):
+        base = os.path.join(self.scratch, "session-home")
+        os.makedirs(base)
+        for kernel in ("magic-py-gpu-base", "magic-r-sc-base"):
+            home = os.path.join(base, kernel)
+            env, argv = self.parse(self.launch(kernel=kernel, env={"MAGIC_KERNEL_HOME": base}).stdout)
+            self.assertEqual(argv[argv.index("--home") + 1], home)
+            self.assertLess(argv.index("--home"), argv.index(self.site.image_path(kernel, "1.0.0")))
+            self.assertEqual(env["APPTAINERENV_XDG_CACHE_HOME"], home + "/.cache")
+            self.assertEqual(env["APPTAINERENV_XDG_CONFIG_HOME"], home + "/.config")
+            self.assertEqual(env["APPTAINERENV_XDG_DATA_HOME"], home + "/.local/share")
+            # A dry run changes nothing.
+            self.assertFalse(os.path.exists(home))
+        _, argv = self.parse(self.launch(env={"MAGIC_KERNEL_HOME": base + "/"}).stdout)
+        self.assertEqual(argv[argv.index("--home") + 1], os.path.join(base, "magic-py-gpu-base"))
+
+    def test_kernel_home_unset_keeps_callers_home(self):
+        for env in (None, {"MAGIC_KERNEL_HOME": ""}):
+            env, argv = self.parse(self.launch(env=env).stdout)
+            self.assertNotIn("--home", argv)
+            self.assertFalse([name for name in env if name.startswith("APPTAINERENV_XDG_")])
+
+    def test_kernel_home_must_be_absolute(self):
+        result = self.launch(env={"MAGIC_KERNEL_HOME": "session/home"}, check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("MAGIC_KERNEL_HOME", result.stderr)
+
+    def test_kernel_home_created_private(self):
+        # A real start (no dry run) with a stand-in apptainer that records its arguments.
+        record = os.path.join(self.tmp, "apptainer.args")
+        write(os.path.join(self.tools, "apptainer"),
+              "#!%s\nprintf '%%s\\n' \"$@\" > %s\n" % (shutil.which("bash"), shlex.quote(record)), 0o755)
+        os.symlink(shutil.which("mkdir"), os.path.join(self.tools, "mkdir"))
+        base = os.path.join(self.scratch, "session-home")
+        os.makedirs(base)
+        home = os.path.join(base, "magic-py-gpu-base")
+        for _ in range(2):      # a second kernel of the session finds the folder there
+            self.launch(env={"MAGIC_KERNEL_HOME": base, "MAGIC_KERNEL_DRY_RUN": "0"})
+            self.assertEqual(os.stat(home).st_mode & 0o777, 0o700)
+            with open(record) as handle:
+                argv = handle.read().splitlines()
+            self.assertEqual(argv[argv.index("--home") + 1], home)
+
     # binds and command
     def test_binds_and_command(self):
         _, argv = self.parse(self.launch().stdout)
@@ -725,6 +770,13 @@ class LabTest(SiteTestCase):
             with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 self.args(*argv)
 
+    def test_session_folders(self):
+        session = self.lab.create_session(self.run_dir)
+        self.assertEqual(os.path.dirname(session), os.path.join(self.run_dir, ".magic-lab"))
+        self.assertEqual(sorted(os.listdir(session)), ["config", "data", "home", "runtime", "tmp"])
+        for name in [""] + os.listdir(session):
+            self.assertEqual(os.stat(os.path.join(session, name)).st_mode & 0o777, 0o700, name)
+
     def test_job_script(self):
         session = os.path.join(self.tmp, "session")
         os.makedirs(session)
@@ -735,6 +787,7 @@ class LabTest(SiteTestCase):
         self.assertIn("RELEASE_JUPYTER_DATA=/release/jupyter_data", script)
         for name in ("JUPYTER_DATA_DIR", "JUPYTER_RUNTIME_DIR", "JUPYTER_CONFIG_DIR", "TMPDIR"):
             self.assertRegex(script, r'export %s="\$SESSION/' % name)
+        self.assertIn('export MAGIC_KERNEL_HOME="$SESSION/home"\n', script)
         self.assertIn("--KernelSpecManager.ensure_native_kernel=False", script)
         self.assertIn("--LabApp.news_url=None \\\n", script)
         self.assertIn("--LabApp.check_for_updates_class=jupyterlab.NeverCheckForUpdate \\\n", script)

@@ -3,8 +3,9 @@
 A notebook kernel runs inside its tier image, which is read-only and holds exactly the packages
 of the pipeline release. That is what makes a notebook reproduce the pipeline's results. It also
 means `pip install` or `install.packages()` into the image fails, and a package in your home
-folder is ignored on purpose (`PYTHONNOUSERSITE=1`, `R_LIBS_USER` names a folder that does not
-exist).
+folder is ignored on purpose: in a session the kernel's home is a folder of the session, not
+yours, and `PYTHONNOUSERSITE=1` and an `R_LIBS_USER` that names a folder that does not exist
+rule out a per-user library in any home.
 
 A new tool, a fresh GitHub release or a candidate step can still be tried in a session: install
 it into a **sandbox folder inside the run folder** and add that folder to the search path in the

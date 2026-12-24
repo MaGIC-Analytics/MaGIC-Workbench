@@ -94,6 +94,10 @@ the image, version, image file and release) and `launch.sh`, which runs
   `MAGIC_MODEL_CACHE` as `APPTAINERENV_<NAME>`;
 - adds `--nv` only when the tier has `"gpu": true`, `CUDA_VISIBLE_DEVICES` is not `NoDevFiles`
   and `nvidia-smi -L` succeeds;
+- with `MAGIC_KERNEL_HOME` set (a `magic-lab` session sets it), gives the kernel the home
+  directory `$MAGIC_KERNEL_HOME/<kernel_name>` (`--home`, created with mode 700) and names
+  `XDG_CACHE_HOME`, `XDG_CONFIG_HOME` and `XDG_DATA_HOME` below it; the caller's home is then
+  not mounted. Without the variable Apptainer mounts the caller's home, as it does by default;
 - binds the connection file's folder, `TMPDIR` (when set), the bind roots, the working
   directory and the model cache (read-only), each at the same path. Apptainer maps the
   container's `/tmp` to the node's `/tmp`; passing and binding `TMPDIR` keeps the kernel's
@@ -129,6 +133,15 @@ their `launch.sh` passes into the container. A kernel in `~/.local/share/jupyter
 `JUPYTER_PATH` or in the host environment never appears, and `~/.jupyter` is not read (nor are
 the user's own JupyterLab settings).
 
+Kernel home: a kernel's home directory is `<session folder>/home/<kernel_name>`, not the user's
+home. Whatever a tool writes below `~` stays in the session: compiled CuPy kernels (`~/.cupy`),
+the Numba, Matplotlib and fontconfig caches (`~/.cache`, `~/.config`), IPython's history and
+profile, a model folder a package keeps in the home. Kernels of different images never share a
+folder, two sessions never share one, and IPython start-up files of the user's home are not run.
+The costs: a cache starts empty in every session (CuPy compiles a kernel again the first time it
+is used), and a file in the user's home is visible to a kernel only when it lies below one of the
+site's bind roots.
+
 JupyterLab itself makes no outside request: the server starts with `LabApp.news_url=None`, so it
 fetches no Jupyter news and the browser never shows the prompt that offers it, and with
 `LabApp.check_for_updates_class=jupyterlab.NeverCheckForUpdate`, so it never looks for a newer
@@ -136,11 +149,12 @@ JupyterLab.
 
 Session folders are `<run_dir>/.magic-lab/<date-time>-<random>/` (mode 700), or
 `$SCRATCH/.magic-lab/…` when the run folder is not writable. They hold the kernel connection
-files and the server's runtime file with its token, so they must be private to the user and
+files, the server's runtime file with its token and the kernels' home directories, so they must
+be private to the user and
 visible from the login node and the compute node; the run folder is both, and it is the
 user's own rather than a shared tree. The leading dot keeps them out of JupyterLab's file
 browser and out of Quarto's project walk. They are kept after the session for their logs
-(`job.log`) and may be removed.
+(`job.log`) and may be removed; anything a notebook saved below `~` goes with them.
 
 ## `magic-render`
 

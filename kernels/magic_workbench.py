@@ -346,6 +346,7 @@ def kernelspec_files(document, tier, site, kernel_dir):
             "PIPELINE": document["pipeline"],
             "PIPELINE_VERSION": document["pipeline_version"],
             "USAGE": " ".join(["launch.sh"] + argv_tail),
+            "KERNEL_NAME": shlex.quote(tier["kernel_name"]),
             "IMAGE_FILE": shlex.quote(image_file),
             "TIER_GPU": "1" if tier["gpu"] else "0",
             "BIND_ROOTS": shlex.quote(site.bind_roots),
