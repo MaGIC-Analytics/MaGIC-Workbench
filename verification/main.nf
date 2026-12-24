@@ -112,7 +112,7 @@ workflow {
             bundles: [bundle]
             primary: []
         }
-    STAGE_PY(stage_py_input.notebook, stage_py_input.bundles, stage_py_input.primary, shared_files)
+    STAGE_PY(stage_py_input.notebook, stage_py_input.bundles, stage_py_input.primary, shared_files, [[], []])
 
     // ---------------------------------------------------------------------------------------
     // 2. R tier: the checkpoint read with anndataR, then the stage notebook in the same image.
@@ -127,7 +127,7 @@ workflow {
             bundles: [py_bundle, r_bundle]
             primary: []
         }
-    STAGE_R(stage_r_input.notebook, stage_r_input.bundles, stage_r_input.primary, shared_files)
+    STAGE_R(stage_r_input.notebook, stage_r_input.bundles, stage_r_input.primary, shared_files, [[], []])
 
     // ---------------------------------------------------------------------------------------
     // 3. The report, from the frozen results of every stage of the analysis. The lists are

@@ -31,7 +31,7 @@ include { QUARTO_STAGE as STAGE_R     } from '../../magic-modules/modules/magic/
 include { QUARTO_ASSEMBLE             } from '../../magic-modules/modules/magic/quarto/assemble'
 ...
     def shared_files = [file("${projectDir}/assets/magic_verification.yml", checkIfExists: true)]
-    STAGE_PY(stage_py_input.notebook, stage_py_input.bundles, stage_py_input.primary, shared_files)
+    STAGE_PY(stage_py_input.notebook, stage_py_input.bundles, stage_py_input.primary, shared_files, [[], []])
     ...
     def stages = STAGE_PY.out.stage
         .mix(STAGE_R.out.stage)
@@ -40,7 +40,9 @@ include { QUARTO_ASSEMBLE             } from '../../magic-modules/modules/magic/
 ```
 
 A stage alias takes `[meta, <stage>.qmd]`, the bundle folders the notebook reads, primary
-inputs and shared files (each an empty list when there are none). It emits `[meta, <stage>.qmd,
+inputs and shared files (each an empty list when there are none), and last the bundle groups as
+`[group_names, group_bundles]` (`[[], []]` when the stage reads none, as in the example; the
+argument cannot be left out). It emits `[meta, <stage>.qmd,
 <stage>.params.yml, _freeze/<stage>]`; `QUARTO_ASSEMBLE` takes those tuples grouped by `meta`,
 with each list sorted by file name so that its inputs do not depend on which stage finished
 first, the theme and the shared files, and emits the report, the project files and (when there
@@ -52,6 +54,7 @@ the relative paths in a params file are valid in both:
 ```
 <outdir>/
   secondary/<id>.<module_key>/   the bundles, published under the folder name they are emitted with
+  secondary/<group>/<id>.<module_key>/   the bundles of a bundle group, one level down
   secondary/notebooks/           <stage>.qmd, <stage>.params.yml, _freeze/<stage>/, the shared files,
                                  _quarto.yml, index.qmd, jupytext.toml, _magic_theme/
   secondary/report/              index.html and one <stage>.html per stage (HTML pages only)
@@ -126,6 +129,15 @@ in which every key and string value is double-quoted (R's `yaml` reads bare `n`,
 `../<bundle folder>`; the key is the text after the last dot of the folder name), `"primary"`
 (`../../primary/<name>` paths), then one key per `--key value` pair of the alias's `ext.args`.
 The notebook loads it itself (`yaml.safe_load`, `yaml::read_yaml`).
+
+**Bundle groups.** Bundles that exist once per cell type, subset or similar unit are published
+one level down, as `secondary/<group>/<prefix>.<module_key>/`, and reach a stage through its
+last input: one group name per bundle folder, in the same order
+(`[['pseudobulk', 'pseudobulk'], [bundle_a, bundle_b]]`). The params file then has a
+`"bundle_groups"` key after `"primary"`, mapping each group to its module keys and each module
+key to the list of `../<group>/<bundle folder>` paths. A stage without a group has no such key.
+A group name is lower-case letters, digits and underscores, and neither `notebooks` nor
+`report`; a folder name is unique within its group.
 
 **Live reading.** The notebook finds its bundle through the params file, reads the bundle's
 `manifest.json` to locate the checkpoint, loads the checkpoint (`.h5ad`, tables) into memory and
